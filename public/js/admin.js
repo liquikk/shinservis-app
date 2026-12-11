@@ -1,0 +1,403 @@
+// Админка: расписание, клиенты, настройки.
+(async function () {
+  'use strict';
+  const { $, esc, rub, hm, niceDate, dateParts, addDays, DOW, DOW_LONG, MON } = U;
+  const STATUS = { new: 'ожидается', arrived: 'приехал', noshow: 'не приехал', cancelled: 'отменена' };
+  const SOURCE = { online: 'онлайн', telegram: 'Telegram', phone: 'по телефону' };
+
+  // Все запросы: при 401 показываем вход
+  async function api(url, opts) {
+    try { const r = await U.api(url, opts); $('offline').hidden = true; return r; }
+    catch (e) {
+      if (e.status === 401 && !url.endsWith('/login')) showLogin();
+      if (e.status === 0) $('offline').hidden = false;
+      throw e;
+    }
+  }
+
+  let PUB = null; // публичные настройки (название, демо)
+  try { PUB = await U.api('/api/config'); } catch (e) {}
+  if (PUB) { $('loginBiz').textContent = PUB.business.name; $('demoHint').hidden = !PUB.demo; $('demoBar').hidden = !PUB.demo; $('title').textContent = PUB.business.name; }
+
+  // ---------- Вход ----------
+  function showLogin(msg) { $('app').hidden = true; $('login').hidden = false; $('lErr').textContent = msg || ''; $('pw').focus(); }
+  $('login').addEventListener('submit', async e => {
+    e.preventDefault();
+    try { await api('/api/admin/login', { method: 'POST', body: { password: $('pw').value } }); }
+    catch (err) { $('lErr').textContent = err.message; return; }
+    $('pw').value = ''; start();
+  });
+  $('pw').addEventListener('input', () => { $('lErr').textContent = ''; });
+  $('logout').addEventListener('click', async () => { try { await api('/api/admin/logout', { method: 'POST', body: {} }); } catch (e) {} showLogin(); });
+
+  // ---------- Общее ----------
+  const S = { tab: 'day', day: PUB ? PUB.today : new Date().toISOString().slice(0, 10), weekFrom: null, dayData: null, settings: null };
+  let toastTimer = null, undoFn = null;
+  function toast(text, undo) {
+    $('toastText').textContent = text; $('toastBtn').hidden = !undo; undoFn = undo || null;
+    $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, undo ? 7000 : 4000);
+  }
+  $('toastBtn').addEventListener('click', () => { $('toast').hidden = true; if (undoFn) undoFn(); });
+  const monday = date => addDays(date, -((dateParts(date).dow + 6) % 7));
+  const longDate = date => { const p = dateParts(date); return p.d + ' ' + MON[p.m - 1] + ', ' + DOW_LONG[p.dow]; };
+
+  document.querySelectorAll('.tab[data-tab]').forEach(t => t.addEventListener('click', () => openTab(t.dataset.tab)));
+  function openTab(tab) {
+    S.tab = tab;
+    document.querySelectorAll('.tab[data-tab]').forEach(t => t.classList.toggle('on', t.dataset.tab === tab));
+    ['day', 'week', 'search', 'settings'].forEach(x => { $('tab-' + x).hidden = x !== tab; });
+    if (tab === 'day') loadDay();
+    if (tab === 'week') loadWeek();
+    if (tab === 'settings') loadSettings();
+    if (tab === 'search') $('q').focus();
+  }
+
+  // ---------- Карточка записи ----------
+  function recHtml(b, { withDate = false, actions = true } = {}) {
+    const c = b.client || {};
+    const tags = [
+      '<span class="tag">' + (SOURCE[b.source] || b.source) + '</span>',
+      b.confirmed && b.status === 'new' ? '<span class="tag good">подтвердил 👍</span>' : '',
+      b.status === 'cancelled' ? '<span class="tag">' + (b.cancelledBy === 'admin' ? 'отменена' : 'отменил клиент') + '</span>' : '',
+      c.arrived > 0 ? '<span class="tag">визитов: ' + c.arrived + '</span>' : '<span class="tag">новый клиент</span>',
+      c.noshow > 0 ? '<span class="tag warn">неявок: ' + c.noshow + '</span>' : '',
+      b.rating ? '<span class="tag ' + (b.rating >= 4 ? 'good' : 'warn') + '">' + b.rating + '★</span>' : ''
+    ].join('');
+    const acts = !actions ? '' : b.status === 'cancelled'
+      ? '<button class="b" data-act="new">Вернуть</button>'
+      : '<button class="b ok' + (b.status === 'arrived' ? ' on' : '') + '" data-act="arrived">Приехал</button>' +
+        '<button class="b no' + (b.status === 'noshow' ? ' on' : '') + '" data-act="noshow">Не приехал</button>' +
+        '<button class="b" data-act="edit">Изменить</button>' +
+        '<button class="b ghost" data-act="cancelled" aria-label="Отменить запись" title="Отменить запись">✕</button>';
+    return '<div class="rec ' + b.status + '" data-id="' + esc(b.id) + '" data-date="' + b.date + '">' +
+      '<div class="t">' + hm(b.start) + '<small>' + (withDate ? niceDate(b.date) : 'до ' + hm(b.start + b.dur)) + '</small></div>' +
+      '<div><div class="who">' + esc(b.name) + tags + '</div>' +
+      '<div class="what">' + esc(b.items.map(x => x.title).join(', ')) + ' · R' + b.radius + ' · ' + rub(b.total) + '</div>' +
+      '<a href="tel:' + esc(b.phone) + '">' + esc(Validate.formatPhone(b.phone)) + '</a>' +
+      (b.feedback ? '<div class="what">💬 «' + esc(b.feedback) + '»</div>' : '') + '</div>' +
+      (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+  }
+
+  async function onRecClick(e, reload) {
+    const btn = e.target.closest('[data-act]'); if (!btn) return;
+    const el = btn.closest('.rec'); const id = el.dataset.id;
+    const act = btn.dataset.act;
+    const b = (S.dayData && S.dayData.bookings.find(x => x.id === id)) || null;
+    if (act === 'edit') return openBooking(b);
+    const prev = b ? b.status : null;
+    const status = act !== 'cancelled' && act !== 'new' && b && b.status === act ? 'new' : act; // повторный клик снимает отметку
+    btn.disabled = true;
+    try {
+      await api('/api/admin/bookings/' + id + '/status', { method: 'POST', body: { status } });
+      if (act === 'cancelled') toast('Запись ' + (b ? hm(b.start) + ' ' : '') + 'отменена', () => api('/api/admin/bookings/' + id + '/status', { method: 'POST', body: { status: prev || 'new' } }).then(reload).catch(err => toast(err.message)));
+    } catch (err) { toast(err.message); }
+    reload();
+  }
+
+  // ---------- День ----------
+  async function loadDay() {
+    $('dCur').textContent = longDate(S.day); $('dPick').value = S.day;
+    try { S.dayData = await api('/api/admin/day?date=' + S.day); } catch (e) { return; }
+    renderDay();
+  }
+  function renderDay() {
+    const d = S.dayData; const list = d.bookings;
+    const live = list.filter(b => b.status !== 'cancelled');
+    const act = list.filter(b => b.status === 'new' || b.status === 'arrived');
+    $('dStats').innerHTML =
+      '<div class="stat"><b>' + live.length + '</b><span>записей' + (d.hours ? '' : ' · выходной') + '</span></div>' +
+      '<div class="stat"><b>' + rub(act.reduce((a, b) => a + b.total, 0)) + '</b><span>ожидаемая выручка</span></div>' +
+      '<div class="stat"><b>' + list.filter(b => b.status === 'arrived').length + '</b><span>приехали</span></div>' +
+      '<div class="stat"><b>' + list.filter(b => b.status === 'noshow').length + '</b><span>не приехали</span></div>';
+
+    // Загрузка постов по часам в рабочее время
+    const from = d.hours ? Math.floor(d.hours.open / 60) : 0, to = d.hours ? Math.ceil(d.hours.close / 60) : 24;
+    const nowH = d.today === d.date ? Math.floor(d.nowMin / 60) : -1;
+    let cells = '';
+    for (let h = from; h < to; h++) {
+      let used = 0, blocked = 0;
+      for (let m = h * 60; m < h * 60 + 60; m += d.slotStep) {
+        const u = act.filter(b => m >= b.start && m < b.start + b.dur).length;
+        const bl = d.blocks.filter(x => m >= x.start && m < x.end).reduce((a, x) => a + x.posts, 0);
+        used = Math.max(used, u + bl); blocked = Math.max(blocked, bl);
+      }
+      const cls = blocked >= d.posts ? 'bl' : used >= d.posts ? 'h2' : used > 0 ? 'h1' : '';
+      cells += '<i class="' + cls + (h === nowH ? ' now' : '') + '" title="' + U.pad(h) + ':00 — занято постов: ' + Math.min(used, d.posts) + ' из ' + d.posts + (blocked ? ', закрыто: ' + blocked : '') + '"></i>';
+    }
+    $('dLoad').style.gridTemplateColumns = 'repeat(' + (to - from) + ',minmax(0,1fr))';
+    $('dLoad').innerHTML = cells;
+    const span = to - from, n = Math.min(6, span);
+    $('dTicks').innerHTML = Array.from({ length: n + 1 }, (_, i) => '<span>' + U.pad(Math.round(from + span * i / n)) + ':00</span>').join('');
+    $('dBlocks').innerHTML = d.blocks.map(x => '<span class="blk">🚫 ' + hm(x.start) + '–' + hm(x.end) + (x.posts < d.posts ? ' · постов: ' + x.posts : '') + (x.reason ? ' · ' + esc(x.reason) : '') +
+      '<button data-block="' + x.id + '" aria-label="Открыть время" title="Открыть время">×</button></span>').join('');
+    $('dList').innerHTML = list.length ? list.map(b => recHtml(b)).join('') : '<div class="empty">' + (d.hours ? 'На этот день записей нет' : 'Выходной день') + '</div>';
+  }
+  $('dList').addEventListener('click', e => onRecClick(e, loadDay));
+  $('dBlocks').addEventListener('click', async e => {
+    const b = e.target.closest('[data-block]'); if (!b) return;
+    try { await api('/api/admin/blocks/' + b.dataset.block, { method: 'DELETE' }); toast('Время снова открыто для записи'); } catch (err) { toast(err.message); }
+    loadDay();
+  });
+  $('dPrev').addEventListener('click', () => { S.day = addDays(S.day, -1); loadDay(); });
+  $('dNext').addEventListener('click', () => { S.day = addDays(S.day, 1); loadDay(); });
+  $('dToday').addEventListener('click', () => { S.day = S.dayData ? S.dayData.today : S.day; loadDay(); });
+  $('dPick').addEventListener('change', e => { if (Validate.isDate(e.target.value)) { S.day = e.target.value; loadDay(); } });
+
+  // ---------- Неделя ----------
+  async function loadWeek() {
+    S.weekFrom = S.weekFrom || monday(S.day);
+    const to = addDays(S.weekFrom, 6);
+    $('wCur').textContent = niceDate(S.weekFrom) + ' — ' + niceDate(to);
+    let w; try { w = await api('/api/admin/week?from=' + S.weekFrom); } catch (e) { return; }
+    let total = 0, count = 0;
+    $('week').innerHTML = w.days.map(d => {
+      const live = d.bookings.filter(b => b.status !== 'cancelled');
+      const sum = live.filter(b => b.status !== 'noshow').reduce((a, b) => a + b.total, 0);
+      total += sum; count += live.length;
+      const p = dateParts(d.date);
+      return '<div class="wd' + (d.date === w.today ? ' today' : '') + (d.hours ? '' : ' off') + '" data-date="' + d.date + '" tabindex="0" role="button">' +
+        '<h3>' + DOW[p.dow] + ', ' + p.d + ' ' + U.MON_SHORT[p.m - 1] + '</h3>' +
+        '<div class="sum">' + (d.hours ? live.length + ' зап. · ' + rub(sum) : 'выходной') + '</div>' +
+        live.map(b => '<span class="chipb ' + b.status + '">' + hm(b.start) + ' ' + esc(b.name) + '</span>').join('') +
+        (d.blocks.length ? '<span class="chipb" style="border-left-color:#a55">🚫 закрыто: ' + d.blocks.length + '</span>' : '') + '</div>';
+    }).join('');
+    $('wSum').textContent = 'За неделю: ' + count + ' зап., ' + rub(total);
+  }
+  const openDayFromWeek = e => { const el = e.target.closest('.wd'); if (!el) return; S.day = el.dataset.date; openTab('day'); };
+  $('week').addEventListener('click', openDayFromWeek);
+  $('week').addEventListener('keydown', e => { if (e.key === 'Enter') openDayFromWeek(e); });
+  $('wPrev').addEventListener('click', () => { S.weekFrom = addDays(S.weekFrom, -7); loadWeek(); });
+  $('wNext').addEventListener('click', () => { S.weekFrom = addDays(S.weekFrom, 7); loadWeek(); });
+  $('wToday').addEventListener('click', () => { S.weekFrom = monday(PUB ? PUB.today : S.day); loadWeek(); });
+
+  // ---------- Клиенты (поиск) ----------
+  let qTimer = null;
+  $('q').addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(search, 300); });
+  async function search() {
+    const q = $('q').value.trim();
+    if (q.length < 3) { $('results').innerHTML = ''; $('client').innerHTML = ''; return; }
+    let list; try { list = await api('/api/admin/search?q=' + encodeURIComponent(q)); } catch (e) { return; }
+    const phones = [...new Set(list.map(b => b.phone))];
+    if (phones.length === 1) {
+      const c = list[0].client, spent = list.filter(b => b.status === 'arrived').reduce((a, b) => a + b.total, 0);
+      $('client').innerHTML = '<div class="card" style="margin:0 0 12px"><h3>' + esc(list[0].name) + ' · ' + esc(Validate.formatPhone(phones[0])) + '</h3>' +
+        '<p class="mute" style="margin:0">Записей: ' + c.total + ' · приезжал: ' + c.arrived + ' · не приехал: ' + c.noshow + ' · отменил: ' + c.cancelled + ' · оплачено услуг на ' + rub(spent) + '</p></div>';
+    } else $('client').innerHTML = '';
+    $('results').innerHTML = list.length ? list.map(b => recHtml(b, { withDate: true, actions: false })).join('') : '<div class="empty">Ничего не нашлось</div>';
+  }
+  $('results').addEventListener('click', e => { const r = e.target.closest('.rec'); if (!r || e.target.closest('a')) return; S.day = r.dataset.date; openTab('day'); });
+
+  // ---------- Окно записи ----------
+  let editing = null, cfgCache = null;
+  async function cfg() { if (!cfgCache) cfgCache = await api('/api/admin/settings'); return cfgCache; }
+
+  async function openBooking(b) {
+    const c = await cfg();
+    editing = b;
+    $('bTitle').textContent = b ? 'Изменить запись' : 'Новая запись (по телефону)';
+    const chosen = b ? b.items.map(x => x.id) : [];
+    $('bServices').innerHTML = c.services.filter(s => s.active || chosen.includes(s.id)).map(s =>
+      '<label><input type="checkbox" value="' + esc(s.id) + '"' + (chosen.includes(s.id) ? ' checked' : '') + '>' + esc(s.title) + '</label>').join('');
+    $('bRadius').innerHTML = c.radii.map(r => '<option value="' + r + '">R' + r + '</option>').join('');
+    $('bRadius').value = b ? b.radius : (c.radii.includes(16) ? 16 : c.radii[0]);
+    $('bDate').value = b ? b.date : S.day;
+    $('bName').value = b ? b.name : ''; $('bPhone').value = b ? Validate.formatPhone(b.phone) : '';
+    ['bErr', 'bNameErr', 'bPhoneErr'].forEach(id => { $(id).textContent = ''; });
+    $('bName').classList.remove('bad'); $('bPhone').classList.remove('bad');
+    $('bClient').textContent = b && b.client ? 'Клиент: записей ' + b.client.total + ', приезжал ' + b.client.arrived + ', не приехал ' + b.client.noshow : '';
+    await loadTimes(b ? b.start : null);
+    $('bDlg').showModal();
+  }
+  const chosenServices = () => [...$('bServices').querySelectorAll('input:checked')].map(i => i.value);
+  async function loadTimes(keep) {
+    const ids = chosenServices();
+    const prev = keep != null ? String(keep) : $('bTime').value;
+    if (!ids.length) { $('bTime').innerHTML = '<option value="">Сначала выберите услуги</option>'; return; }
+    if (!Validate.isDate($('bDate').value)) { $('bTime').innerHTML = '<option value="">Выберите дату</option>'; return; }
+    let r;
+    try { r = await api('/api/admin/slots?date=' + $('bDate').value + '&services=' + ids.join(',') + '&radius=' + $('bRadius').value + (editing ? '&exclude=' + editing.id : '')); }
+    catch (e) { $('bTime').innerHTML = '<option value="">' + esc(e.message) + '</option>'; return; }
+    const inHours = m => r.hours && m >= r.hours.open && m + r.dur <= r.hours.close;
+    $('bTime').innerHTML = r.starts.length ? r.starts.map(m => '<option value="' + m + '">' + hm(m) + (inHours(m) ? '' : ' (вне графика)') + '</option>').join('') : '<option value="">Нет свободного времени</option>';
+    // По умолчанию — ближайшее время в рабочие часы, не в прошлом
+    const upcoming = m => $('bDate').value !== r.today || m >= r.nowMin;
+    const firstIn = r.starts.find(m => inHours(m) && upcoming(m)) ?? r.starts.find(upcoming);
+    if (r.starts.map(String).includes(prev)) $('bTime').value = prev;
+    else if (firstIn != null) $('bTime').value = String(firstIn);
+    $('bErr').textContent = '';
+  }
+  $('bServices').addEventListener('change', () => loadTimes());
+  $('bRadius').addEventListener('change', () => loadTimes());
+  $('bDate').addEventListener('change', () => loadTimes());
+  $('bCancel').addEventListener('click', () => $('bDlg').close());
+  $('bPhone').addEventListener('input', e => { const v = e.target.value; if (v.length >= (e.target.dataset.prev || '').length) e.target.value = Validate.maskPhone(v); e.target.dataset.prev = e.target.value; $('bPhoneErr').textContent = ''; e.target.classList.remove('bad'); });
+  $('bName').addEventListener('input', e => { $('bNameErr').textContent = ''; e.target.classList.remove('bad'); });
+  $('bForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = Validate.parseName($('bName').value), phone = Validate.parsePhone($('bPhone').value);
+    $('bNameErr').textContent = name.ok ? '' : name.error; $('bName').classList.toggle('bad', !name.ok);
+    $('bPhoneErr').textContent = phone.ok ? '' : phone.error; $('bPhone').classList.toggle('bad', !phone.ok);
+    if (!chosenServices().length) { $('bErr').textContent = 'Отметьте хотя бы одну услугу'; return; }
+    if ($('bTime').value === '') { $('bErr').textContent = 'Нет свободного времени — выберите другую дату'; return; }
+    if (!name.ok || !phone.ok) return;
+    const body = { date: $('bDate').value, start: Number($('bTime').value), services: chosenServices(), radius: Number($('bRadius').value), name: name.value, phone: phone.value };
+    $('bSave').disabled = true;
+    try {
+      if (editing) await api('/api/admin/bookings/' + editing.id, { method: 'PATCH', body });
+      else await api('/api/admin/bookings', { method: 'POST', body });
+      $('bDlg').close();
+      toast(editing ? 'Запись изменена' + (editing.telegram && (editing.date !== body.date || editing.start !== body.start) ? ', клиенту ушло уведомление' : '') : 'Запись добавлена');
+      S.day = body.date; if (S.tab === 'day') loadDay(); else openTab('day');
+    } catch (err) {
+      if (err.field === 'name') { $('bNameErr').textContent = err.message; $('bName').classList.add('bad'); }
+      else if (err.field === 'phone') { $('bPhoneErr').textContent = err.message; $('bPhone').classList.add('bad'); }
+      else { $('bErr').textContent = err.message; if (err.status === 409) loadTimes(); }
+    } finally { $('bSave').disabled = false; }
+  });
+  $('addBooking').addEventListener('click', () => openBooking(null));
+
+  // ---------- Окно блокировки ----------
+  $('addBlock').addEventListener('click', async () => {
+    const d = S.dayData; if (!d) return;
+    const opts = []; for (let m = 0; m <= 1440; m += d.slotStep) opts.push(m);
+    const from = d.hours ? d.hours.open : 0, to = d.hours ? d.hours.close : 1440;
+    $('kFrom').innerHTML = opts.slice(0, -1).map(m => '<option value="' + m + '">' + hm(m) + '</option>').join('');
+    $('kTo').innerHTML = opts.slice(1).map(m => '<option value="' + m + '">' + hm(m) + '</option>').join('');
+    $('kFrom').value = String(Math.max(from, 13 * 60 < to ? 13 * 60 : from)); $('kTo').value = String(Math.min(to, Number($('kFrom').value) + 60));
+    $('kPosts').innerHTML = Array.from({ length: d.posts }, (_, i) => '<option value="' + (i + 1) + '">' + (i + 1 === d.posts ? 'все (' + d.posts + ')' : i + 1) + '</option>').join('');
+    $('kPosts').value = String(d.posts); $('kReason').value = ''; $('kErr').textContent = '';
+    $('kDlg').showModal();
+  });
+  $('kCancel').addEventListener('click', () => $('kDlg').close());
+  $('kForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (Number($('kTo').value) <= Number($('kFrom').value)) { $('kErr').textContent = 'Время «до» должно быть позже «с»'; return; }
+    try {
+      await api('/api/admin/blocks', { method: 'POST', body: { date: S.day, start: Number($('kFrom').value), end: Number($('kTo').value), posts: Number($('kPosts').value), reason: $('kReason').value } });
+      $('kDlg').close(); toast('Время закрыто. Уже существующие записи не отменены — проверьте их.'); loadDay();
+    } catch (err) { $('kErr').textContent = err.message; }
+  });
+
+  // ---------- Настройки ----------
+  const HOURS_DOW = [1, 2, 3, 4, 5, 6, 0];
+  function timeOptions(step, sel, from, to) { let s = ''; for (let m = from; m <= to; m += step) s += '<option' + (hm(m) === sel ? ' selected' : '') + '>' + hm(m) + '</option>'; return s; }
+  async function loadSettings() {
+    let c; try { c = cfgCache = await api('/api/admin/settings'); } catch (e) { return; }
+    S.settings = c;
+    const b = c.business, s = c.schedule;
+    $('sName').value = b.name; $('sPhone').value = Validate.formatPhone(b.phone); $('sAddr').value = b.address; $('sTag').value = b.tagline;
+    $('sOper').value = b.operator; $('sMap').value = b.mapUrl; $('sYa').value = b.reviewLinks.yandex; $('sGis').value = b.reviewLinks.gis;
+    $('sPosts').value = s.posts; $('sStep').value = String(s.slotStep); $('sDays').value = s.daysAhead; $('sLead').value = s.minLeadMin;
+    $('sRadii').value = c.radii.join(', ');
+    renderHours(s.hours, s.slotStep);
+    renderServices(c);
+    const t = c.telegram;
+    $('tgInfo').innerHTML = !t ? 'Бот не подключён. Добавьте BOT_TOKEN в файл .env и перезапустите сервер.'
+      : (t.username ? 'Бот <a href="https://t.me/' + esc(t.username) + '" target="_blank" rel="noopener">@' + esc(t.username) + '</a>' : 'Бот') +
+        ' · связь с Telegram: ' + (t.online ? '<span style="color:var(--ok)">есть</span>' : '<span style="color:var(--err)">нет</span>') +
+        ' · администраторов в боте: ' + t.admins + (t.queued ? ' · ждут отправки: ' + t.queued : '') +
+        '<br>Чтобы получать уведомления, напишите боту: <code>/admin ваш_пароль</code>';
+    const today = PUB ? PUB.today : S.day;
+    if (!$('eFrom').value) { $('eFrom').value = addDays(today, -30); $('eTo').value = today; }
+    updateExport();
+    $('pwForm').hidden = !!c.demo;
+  }
+  function renderHours(hours, step) {
+    $('sHours').innerHTML = '<span class="mute small">День</span><span class="mute small">Открытие</span><span class="mute small">Закрытие</span><span class="mute small"></span>' +
+      HOURS_DOW.map(dow => {
+        const h = hours[dow];
+        return '<span>' + DOW_LONG[dow] + '</span>' +
+          '<select class="field" data-h="open" data-dow="' + dow + '"' + (h.off ? ' disabled' : '') + '>' + timeOptions(step, h.open, 0, 1440 - step) + '</select>' +
+          '<select class="field" data-h="close" data-dow="' + dow + '"' + (h.off ? ' disabled' : '') + '>' + timeOptions(step, h.close, step, 1440) + '</select>' +
+          '<label><input type="checkbox" data-h="off" data-dow="' + dow + '"' + (h.off ? ' checked' : '') + '> выходной</label>';
+      }).join('');
+  }
+  $('sHours').addEventListener('change', e => {
+    if (e.target.dataset.h === 'off') $('sHours').querySelectorAll('select[data-dow="' + e.target.dataset.dow + '"]').forEach(s => { s.disabled = e.target.checked; });
+  });
+  $('sStep').addEventListener('change', () => renderHours(readHours(), Number($('sStep').value)));
+  function readHours() {
+    const out = [];
+    for (let dow = 0; dow < 7; dow++) {
+      const g = k => $('sHours').querySelector('[data-h="' + k + '"][data-dow="' + dow + '"]');
+      out[dow] = { open: g('open').value, close: g('close').value, off: g('off').checked };
+    }
+    return out;
+  }
+  $('bizForm').addEventListener('submit', async e => {
+    e.preventDefault(); $('bizErr').textContent = ''; $('bizOk').textContent = '';
+    const phone = Validate.parsePhone($('sPhone').value);
+    if (!phone.ok) { $('bizErr').textContent = 'Телефон: ' + phone.error.toLowerCase(); return; }
+    const radii = $('sRadii').value.split(/[,\s]+/).filter(Boolean).map(x => Number(x.replace(/^R/i, '')));
+    if (radii.some(r => !Validate.isInt(r, 10, 30))) { $('bizErr').textContent = 'Радиусы: числа от 10 до 30 через запятую'; return; }
+    const body = {
+      business: { name: $('sName').value, phone: phone.value, address: $('sAddr').value, tagline: $('sTag').value, operator: $('sOper').value,
+        mapUrl: $('sMap').value, reviewLinks: { yandex: $('sYa').value, gis: $('sGis').value } },
+      schedule: { timezone: S.settings.schedule.timezone, posts: Number($('sPosts').value), slotStep: Number($('sStep').value),
+        daysAhead: Number($('sDays').value), minLeadMin: Number($('sLead').value), hours: readHours() },
+      radii
+    };
+    try { await api('/api/admin/settings', { method: 'PUT', body }); $('bizOk').textContent = 'Сохранено'; cfgCache = null; loadSettings(); }
+    catch (err) { $('bizErr').textContent = err.message; }
+  });
+
+  function serviceForm(s, radii) {
+    return '<form class="svc" data-id="' + esc(s.id || '') + '">' +
+      '<div class="row"><div><label class="l">Название</label><input class="field" name="title" maxlength="60" value="' + esc(s.title || '') + '"></div>' +
+      '<div><label class="l">Длительность, мин</label><input class="field" name="duration" type="number" min="5" max="480" value="' + (s.duration || 30) + '"></div></div>' +
+      '<label class="l">Пояснение для клиента</label><input class="field" name="note" maxlength="120" value="' + esc(s.note || '') + '">' +
+      '<div class="prices">' + radii.map(r => '<label>R' + r + '<input class="field" name="p' + r + '" type="number" min="0" step="50" value="' + (s.prices && s.prices[r] != null ? s.prices[r] : '') + '"></label>').join('') + '</div>' +
+      '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="active"' + (s.active !== false ? ' checked' : '') + '> показывать клиентам</label>' +
+      '<p class="err"></p><p class="okmsg"></p>' +
+      '<div style="display:flex;gap:8px;margin-top:8px"><button class="b pri" type="submit">Сохранить</button>' +
+      (s.id ? '<button class="b ghost" type="button" data-del="1">Удалить</button>' : '<button class="b ghost" type="button" data-del="1">Отмена</button>') + '</div></form>';
+  }
+  function renderServices(c) { $('services').innerHTML = c.services.map(s => serviceForm(s, c.radii)).join(''); }
+  $('addService').addEventListener('click', () => {
+    if (!S.settings) return;
+    $('services').insertAdjacentHTML('beforeend', serviceForm({ active: true }, S.settings.radii));
+    $('services').lastElementChild.querySelector('[name=title]').focus();
+  });
+  $('services').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target, id = f.dataset.id;
+    const prices = {}; S.settings.radii.forEach(r => { const v = f.elements['p' + r].value.trim(); if (v !== '') prices[r] = Number(v); });
+    const body = { title: f.elements.title.value, note: f.elements.note.value, duration: Number(f.elements.duration.value), prices, active: f.elements.active.checked,
+      sort: id ? (S.settings.services.find(s => s.id === id) || {}).sort : undefined };
+    f.querySelector('.err').textContent = ''; f.querySelector('.okmsg').textContent = '';
+    try {
+      const s = id ? await api('/api/admin/services/' + encodeURIComponent(id), { method: 'PUT', body }) : await api('/api/admin/services', { method: 'POST', body });
+      f.dataset.id = s.id; f.querySelector('.okmsg').textContent = 'Сохранено'; cfgCache = null;
+      const r = await api('/api/admin/settings'); S.settings = cfgCache = r;
+    } catch (err) { f.querySelector('.err').textContent = err.message; }
+  });
+  $('services').addEventListener('click', async e => {
+    const btn = e.target.closest('[data-del]'); if (!btn) return;
+    const f = btn.closest('form');
+    if (!f.dataset.id) { f.remove(); return; }
+    if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'Точно удалить?'; return; }
+    try { await api('/api/admin/services/' + encodeURIComponent(f.dataset.id), { method: 'DELETE' }); f.remove(); cfgCache = null; toast('Услуга удалена. Старые записи с ней сохранились.'); }
+    catch (err) { f.querySelector('.err').textContent = err.message; }
+  });
+
+  function updateExport() { $('eLink').href = '/api/admin/export.csv?from=' + $('eFrom').value + '&to=' + $('eTo').value; }
+  $('eFrom').addEventListener('change', updateExport); $('eTo').addEventListener('change', updateExport);
+
+  $('pwForm').addEventListener('submit', async e => {
+    e.preventDefault(); $('pwErr').textContent = '';
+    try { await api('/api/admin/password', { method: 'POST', body: { current: $('pwCur').value, next: $('pwNew').value } }); showLogin('Пароль изменён — войдите с новым паролем'); }
+    catch (err) { $('pwErr').textContent = err.message; }
+  });
+
+  // ---------- Старт ----------
+  let timer = null;
+  async function start() {
+    $('login').hidden = true; $('app').hidden = false;
+    openTab(S.tab);
+    if (!timer) timer = setInterval(() => {
+      if (document.hidden || $('bDlg').open || $('kDlg').open) return;
+      if (S.tab === 'day') loadDay(); else if (S.tab === 'week') loadWeek();
+    }, 20000);
+  }
+  try { await api('/api/admin/me'); start(); } catch (e) { if (e.status !== 401) showLogin(e.message); }
+})();

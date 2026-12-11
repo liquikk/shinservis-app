@@ -2,31 +2,34 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Запись на шиномонтаж</title>
+<meta name="description" content="Онлайн-запись на шиномонтаж: выберите услугу, радиус и свободное время.">
+<meta name="theme-color" content="#16181c">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
 <style>
-:root{--bg:#16181c;--card:#21242a;--line:#30343c;--ink:#f2f3f5;--mute:#9aa0aa;--acc:#ffc21a;--acc-ink:#1a1400;--ok:#3ecf7a;--err:#ff6b5b}
+:root{--bg:#16181c;--card:#21242a;--line:#30343c;--ink:#f2f3f5;--mute:#a3a9b3;--acc:#ffc21a;--acc-ink:#1a1400;--ok:#3ecf7a;--err:#ff7a6b}
 *{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-.wrap{max-width:560px;margin:0 auto;padding:16px 16px 120px}
+.wrap{max-width:560px;margin:0 auto;padding:16px 16px calc(120px + env(safe-area-inset-bottom))}
 button,input{font:inherit;color:inherit}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-
-/* Шапка */
+a{color:var(--acc)}
+.demo{background:#3a3214;color:#ffe9a6;border-radius:12px;padding:8px 12px;font-size:14px;margin-bottom:12px}
+.demo[hidden]{display:none}
 .hero{padding:8px 0 16px}
-.hero h1{margin:0;font-size:30px;line-height:1.1;letter-spacing:-.01em}
+.hero h1{margin:0;font-size:30px;line-height:1.1}
 .hero h1 b{color:var(--acc)}
 .hero p{margin:6px 0 0;color:var(--mute)}
 .info{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .chip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:14px;white-space:nowrap;text-decoration:none;color:var(--ink)}
 .chip.live::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:middle}
-
-/* Фото */
 .photos{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;margin:4px -16px 16px;padding:0 16px}
 .photos img{height:150px;width:auto;border-radius:14px;scroll-snap-align:start;flex:none;object-fit:cover}
 .photos:empty{display:none}
-
-/* Шаги */
 .steps{display:flex;gap:6px;margin:8px 0 16px}
 .steps i{flex:1;height:4px;border-radius:4px;background:var(--line)}
 .steps i.on{background:var(--acc)}
@@ -36,263 +39,75 @@ h2{font-size:20px;margin:0 0 12px}
 .opt.sel{border-color:var(--acc)}
 .opt small{display:block;color:var(--mute);font-size:13px}
 .opt .pr{white-space:nowrap;font-weight:600}
-.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
 .pill{min-height:48px;background:var(--card);border:2px solid var(--line);border-radius:12px;cursor:pointer;font-weight:600}
 .pill.sel{border-color:var(--acc);background:var(--acc);color:var(--acc-ink)}
-.pill:disabled{opacity:.3;cursor:not-allowed;text-decoration:line-through}
+.pill:disabled{opacity:.3;cursor:not-allowed}
 .days{display:flex;gap:8px;overflow-x:auto;margin:0 -16px 12px;padding:0 16px 4px}
-.day{flex:none;width:64px;padding:8px 0;text-align:center;background:var(--card);border:2px solid var(--line);border-radius:12px;cursor:pointer}
+.day{flex:none;width:66px;padding:8px 0;text-align:center;background:var(--card);border:2px solid var(--line);border-radius:12px;cursor:pointer}
 .day small{display:block;color:var(--mute);font-size:12px}
 .day b{font-size:18px}
 .day.sel{border-color:var(--acc)}
+.day:disabled{opacity:.35;cursor:not-allowed}
 .times{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}
 .hint{color:var(--mute);font-size:14px;margin:8px 0 0}
-label{display:block;font-size:14px;color:var(--mute);margin:12px 0 4px}
-.field{width:100%;min-height:50px;background:var(--card);border:2px solid var(--line);border-radius:12px;padding:0 14px;font-size:16px}
+.loading{color:var(--mute);padding:24px 0;text-align:center}
+label{display:block;font-size:14px;color:var(--mute);margin:14px 0 4px}
+.field{width:100%;min-height:52px;background:var(--card);border:2px solid var(--line);border-radius:12px;padding:0 14px;font-size:16px}
 .field:focus{border-color:var(--acc);outline:none}
-.err{color:var(--err);font-size:13px;min-height:18px;margin:4px 0 0}
-
-/* Итог */
+.field.bad{border-color:var(--err)}
+.err{color:var(--err);font-size:14px;margin:6px 0 0}
+.err:empty{display:none}
+.trap{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+.consent{display:flex;gap:10px;align-items:flex-start;margin:16px 0 0;color:var(--ink);font-size:14px;cursor:pointer}
+.consent input{width:22px;height:22px;margin:1px 0 0;accent-color:var(--acc);flex:none}
 .sum{background:var(--card);border-radius:14px;padding:14px;margin-top:16px}
 .sum div{display:flex;justify-content:space-between;gap:12px;padding:4px 0}
 .sum span{color:var(--mute)}
+.sum b{white-space:nowrap}
 .sum .tot{border-top:1px solid var(--line);margin-top:6px;padding-top:10px;font-weight:700;font-size:18px}
-
-/* Нижняя панель */
-.bar{position:fixed;left:0;right:0;bottom:0;background:linear-gradient(transparent,var(--bg) 30%);padding:24px 16px 16px}
+.sum .tot span{color:var(--ink)}
+.bar{position:fixed;left:0;right:0;bottom:0;background:linear-gradient(transparent,var(--bg) 30%);padding:24px 16px calc(16px + env(safe-area-inset-bottom))}
 .bar .in{max-width:560px;margin:0 auto;display:flex;gap:8px}
 .btn{flex:1;min-height:54px;border:0;border-radius:14px;background:var(--acc);color:var(--acc-ink);font-weight:700;font-size:17px;cursor:pointer}
 .btn:disabled{opacity:.35;cursor:not-allowed}
 .back{flex:none;width:54px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
-
-/* Готово */
+.back[hidden]{display:none}
 .done{text-align:center;padding:24px 0}
 .done .ic{width:72px;height:72px;border-radius:50%;background:var(--ok);color:#06260f;display:grid;place-items:center;font-size:38px;margin:0 auto 12px}
-.mine{margin-top:24px}
+.mine{margin-top:28px}
 .mine .opt{cursor:default}
+.cancel{background:none;border:1px solid var(--line);border-radius:10px;padding:8px 12px;cursor:pointer;color:var(--err);white-space:nowrap;min-height:40px}
 .tg{display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;margin:16px auto 0;max-width:360px;border-radius:14px;background:#2aabee;color:#fff;font-weight:700;text-decoration:none}
-.cancel{background:none;border:1px solid var(--line);border-radius:10px;padding:8px 12px;cursor:pointer;color:var(--err)}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.foot{margin-top:32px;color:var(--mute);font-size:13px;text-align:center}
+.foot a{color:var(--mute)}
+@media (max-width:380px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}.hero h1{font-size:26px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
 <body>
 <div class="wrap">
+  <p class="demo" id="demo" hidden>Демо-версия для портфолио: шиномонтаж вымышленный, записи сбрасываются каждую ночь.</p>
   <header class="hero">
-    <h1 id="name"></h1>
+    <h1 id="name">Запись на шиномонтаж</h1>
     <p id="tagline"></p>
     <div class="info">
-      <span class="chip live" id="hours"></span>
-      <a class="chip" id="phone"></a>
-      <span class="chip" id="addr"></span>
+      <span class="chip live" id="hours" hidden></span>
+      <a class="chip" id="phone" hidden></a>
+      <a class="chip" id="addr" hidden target="_blank" rel="noopener"></a>
     </div>
   </header>
   <div class="photos" id="photos"></div>
-  <div class="steps" id="steps"><i></i><i></i><i></i><i></i></div>
-  <main id="view"></main>
+  <div class="steps" id="steps" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <main id="view" aria-live="polite"><p class="loading">Загрузка…</p></main>
+  <p class="foot"><a href="/privacy">Политика обработки персональных данных</a></p>
 </div>
 <div class="bar"><div class="in">
-  <button class="btn back" id="back" aria-label="Назад">←</button>
-  <button class="btn" id="next">Далее</button>
+  <button class="btn back" id="back" aria-label="Назад" hidden>←</button>
+  <button class="btn" id="next" disabled>Далее</button>
 </div></div>
-
-<script src="config.js"></script>
-<script>
-{
-const C = window.CONFIG;
-const MY_KEY = 'shinomontazh-my'; // в браузере храним только id и «ключ» своих записей
-const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const pad = n => String(n).padStart(2, '0');
-const ymd = d => d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate());
-const rub = n => n.toLocaleString('ru-RU') + ' ₽';
-const DOW = ['Вс','Пн','Вт','Ср','Чт','Пт','Сб'];
-const MON = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
-
-// ---------- Шапка ----------
-$('name').innerHTML = esc(C.name).replace(/(\d+)$/, '<b>$1</b>');
-$('tagline').textContent = C.tagline;
-$('hours').textContent = C.hours;
-$('phone').textContent = C.phone;
-$('phone').href = 'tel:' + C.phone.replace(/[^\d+]/g, '');
-$('addr').textContent = C.address;
-for (const src of C.photos) {
-  const img = new Image();
-  img.alt = 'Фото шиномонтажа';
-  img.onload = () => $('photos').appendChild(img);
-  img.src = src;
-}
-
-// ---------- Сервер ----------
-async function api(url, opts = {}) {
-  const r = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(data.error || 'Нет связи с сервером'), { status: r.status });
-  return data;
-}
-function myList(){ try { return JSON.parse(localStorage.getItem(MY_KEY)) || [] } catch(e){ return [] } }
-function saveMy(list){ try { localStorage.setItem(MY_KEY, JSON.stringify(list)) } catch(e){} }
-
-let tgBot = null; // имя бота, если он подключён
-api('/api/telegram').then(d => { tgBot = d.username; }).catch(() => {});
-
-let busy = [];          // занятые интервалы выбранного дня
-let busyError = '';
-async function loadBusy(){
-  try { busy = await api('/api/busy?date=' + state.date); busyError = ''; }
-  catch(e) { busy = []; busyError = 'Не удалось загрузить свободное время. Проверьте интернет.'; }
-}
-
-const state = { step: 0, services: [], radius: null, date: null, time: null, name: '', phone: '', error: '' };
-const svc = id => C.services.find(s => s.id === id);
-const total = () => state.services.reduce((a, id) => a + (svc(id).price[state.radius] || 0), 0);
-const duration = () => state.services.reduce((a, id) => a + svc(id).min, 0);
-
-function busyAt(minute){ return busy.filter(b => minute >= b.start && minute < b.start + b.dur).length; }
-function slotFree(start, dur){
-  for (let m = start; m < start + dur; m += C.slotStep) {
-    if (m >= 24*60 || busyAt(m) >= C.posts) return false;
-  }
-  return true;
-}
-
-// ---------- Шаги ----------
-const STEPS = [stepService, stepRadius, stepTime, stepContacts];
-
-function render(){
-  $('steps').querySelectorAll('i').forEach((el, i) => el.classList.toggle('on', i <= state.step));
-  $('steps').style.display = state.step > 3 ? 'none' : '';
-  if (state.step > 3) return stepDone();
-  STEPS[state.step]();
-  $('back').style.display = state.step === 0 ? 'none' : '';
-  $('next').textContent = state.step === 3 ? 'Записаться' : 'Далее';
-  $('next').disabled = ![state.services.length > 0, state.radius !== null, state.time !== null, true][state.step];
-}
-
-function stepService(){
-  $('view').innerHTML = '<h2>Что нужно сделать?</h2><p class="hint" style="margin:-6px 0 12px">Можно выбрать несколько услуг</p><div class="list">' +
-    C.services.map(s => '<button class="opt' + (state.services.includes(s.id) ? ' sel' : '') + '" data-s="' + s.id + '"><span>' + esc(s.title) + '<small>' + esc(s.note) + '</small></span><span class="pr">от ' + rub(Math.min(...Object.values(s.price))) + '</span></button>').join('') +
-    '</div><div id="mine"></div>';
-  renderMine();
-}
-function stepRadius(){
-  $('view').innerHTML = '<h2>Радиус колёс</h2><div class="grid">' +
-    C.radii.map(r => '<button class="pill' + (state.radius === r ? ' sel' : '') + '" data-r="' + r + '">R' + r + '</button>').join('') +
-    '</div><p class="hint">Радиус написан на боковине шины, например 205/55 <b>R16</b>.</p>' + summary();
-}
-function stepTime(){
-  const now = new Date();
-  const days = [...Array(C.daysAhead)].map((_, i) => { const d = new Date(now); d.setDate(d.getDate() + i); return d; });
-  const isToday = state.date === ymd(now);
-  const nowMin = now.getHours()*60 + now.getMinutes();
-  const dur = duration();
-  let slots = '';
-  for (let m = 0; m < 24*60; m += C.slotStep) {
-    if (isToday && m <= nowMin + 15) continue;
-    const t = pad(Math.floor(m/60)) + ':' + pad(m%60);
-    slots += '<button class="pill' + (state.time === m ? ' sel' : '') + '" data-t="' + m + '"' + (slotFree(m, dur) ? '' : ' disabled') + '>' + t + '</button>';
-  }
-  $('view').innerHTML = '<h2>Когда приедете?</h2>' +
-    (state.error ? '<p class="err">' + esc(state.error) + '</p>' : '') +
-    '<div class="days">' +
-    days.map(d => '<button class="day' + (ymd(d) === state.date ? ' sel' : '') + '" data-d="' + ymd(d) + '"><small>' + (ymd(d) === ymd(now) ? 'Сегодня' : DOW[d.getDay()]) + '</small><b>' + d.getDate() + '</b></button>').join('') +
-    '</div>' + (busyError ? '<p class="err">' + busyError + '</p>' : '') +
-    '<div class="grid times">' + (slots || '<p class="hint">На сегодня свободного времени не осталось</p>') + '</div>' +
-    '<p class="hint">Займёт примерно ' + dur + ' мин. Зачёркнуто — всё занято.</p>';
-}
-function stepContacts(){
-  $('view').innerHTML = '<h2>Ваши контакты</h2>' +
-    '<label for="nm">Имя</label><input class="field" id="nm" autocomplete="name" value="' + esc(state.name) + '">' +
-    '<label for="ph">Телефон</label><input class="field" id="ph" type="tel" autocomplete="tel" placeholder="+7 900 000-00-00" value="' + esc(state.phone) + '">' +
-    '<p class="err" id="err" aria-live="polite"></p>' + summary();
-  $('nm').oninput = e => { state.name = e.target.value; $('err').textContent = ''; };
-  $('ph').oninput = e => { state.phone = e.target.value; $('err').textContent = ''; };
-}
-function nice(date, m){
-  const [y, mo, d] = date.split('-').map(Number);
-  return d + ' ' + MON[mo-1] + ', ' + pad(Math.floor(m/60)) + ':' + pad(m%60);
-}
-function summary(){
-  if (!state.services.length || state.radius === null) return '';
-  return '<div class="sum">' +
-    state.services.map(id => '<div><span>' + esc(svc(id).title) + '</span><b>' + rub(svc(id).price[state.radius]) + '</b></div>').join('') +
-    (state.time !== null ? '<div><span>Время</span><b>' + nice(state.date, state.time) + '</b></div>' : '') +
-    '<div class="tot"><span>Итого, R' + state.radius + '</span><span>' + rub(total()) + '</span></div></div>';
-}
-
-// «Мои записи» — спрашиваем у сервера актуальный статус
-async function renderMine(){
-  const box = $('mine'); if (!box) return;
-  const list = myList();
-  if (!list.length) return;
-  const today = ymd(new Date());
-  const items = (await Promise.all(list.map(x =>
-    api('/api/bookings/' + x.id + '?token=' + x.token).then(b => ({ ...b, token: x.token })).catch(() => null)
-  ))).filter(b => b && b.status !== 'cancelled' && b.date >= today)
-     .sort((a, b) => (a.date + pad(a.start)).localeCompare(b.date + pad(b.start)));
-  if (!$('mine')) return;
-  $('mine').innerHTML = items.length ? '<div class="mine"><h2>Мои записи</h2><div class="list">' +
-    items.map(b => '<div class="opt"><span>' + nice(b.date, b.start) + '<small>' + b.services.map(id => esc(svc(id)?.title || id)).join(', ') + ' · R' + b.radius + ' · ' + rub(b.total) + '</small></span><button class="cancel" data-c="' + b.id + '" data-tok="' + b.token + '">Отменить</button></div>').join('') +
-    '</div></div>' : '';
-}
-function stepDone(){
-  $('view').innerHTML = '<div class="done"><div class="ic">✓</div><h2>Вы записаны!</h2>' +
-    '<p>' + nice(state.date, state.time) + '<br>' + esc(C.address) + '</p>' +
-    '<p class="hint">Если планы изменятся, позвоните: ' + esc(C.phone) + '</p>' +
-    (tgBot && state.tgCode ? '<a class="tg" href="https://t.me/' + encodeURIComponent(tgBot) + '?start=' + state.tgCode + '" target="_blank" rel="noopener">Напомнить в Telegram</a><p class="hint">Пришлём напоминание за 2 часа, отменить можно прямо в чате</p>' : '') +
-    '</div><div id="mine"></div>';
-  $('back').style.display = 'none';
-  $('next').textContent = 'Новая запись';
-  $('next').disabled = false;
-  renderMine();
-}
-
-// ---------- Клики ----------
-$('view').addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.s) { const id = b.dataset.s; state.services = state.services.includes(id) ? state.services.filter(x => x !== id) : [...state.services, id]; state.time = null; }
-  if (b.dataset.r) state.radius = +b.dataset.r;
-  if (b.dataset.d) { state.date = b.dataset.d; state.time = null; state.error = ''; await loadBusy(); }
-  if (b.dataset.t) { state.time = +b.dataset.t; state.error = ''; }
-  if (b.dataset.c) {
-    b.disabled = true;
-    try { await api('/api/bookings/' + b.dataset.c + '?token=' + b.dataset.tok, { method: 'DELETE' }); }
-    catch(err) { b.disabled = false; return; }
-    saveMy(myList().filter(x => x.id !== b.dataset.c));
-    return renderMine();
-  }
-  render();
-});
-$('back').onclick = () => { state.step = Math.max(0, state.step - 1); state.error = ''; render(); };
-$('next').onclick = async () => {
-  if (state.step > 3) { Object.assign(state, { step: 0, services: [], radius: null, date: null, time: null }); return render(); }
-  if (state.step === 1) { if (!state.date) state.date = ymd(new Date()); await loadBusy(); }
-  if (state.step === 3) {
-    if (!state.name.trim()) { $('err').textContent = 'Введите имя'; return; }
-    if (state.phone.replace(/\D/g, '').length < 10) { $('err').textContent = 'Проверьте номер телефона'; return; }
-    $('next').disabled = true;
-    $('next').textContent = 'Записываем…';
-    try {
-      const b = await api('/api/bookings', { method: 'POST', body: JSON.stringify({
-        date: state.date, start: state.time, services: state.services, radius: state.radius,
-        name: state.name.trim(), phone: state.phone.trim() }) });
-      saveMy([...myList(), { id: b.id, token: b.token }]);
-      state.tgCode = b.tgCode;
-    } catch(err) {
-      if (err.status === 409) { // время успели занять
-        state.step = 2; state.time = null; state.error = err.message;
-        await loadBusy(); return render();
-      }
-      $('err').textContent = err.message;
-      $('next').disabled = false; $('next').textContent = 'Записаться';
-      return;
-    }
-  }
-  state.step++;
-  render();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-};
-render();
-}
-</script>
+<script src="/js/validate.js" defer></script>
+<script src="/js/common.js" defer></script>
+<script src="/js/client.js" defer></script>
 </body>
 </html>
