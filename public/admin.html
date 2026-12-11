@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Администратор — расписание</title>
+<style>
+:root{--bg:#16181c;--card:#21242a;--line:#30343c;--ink:#f2f3f5;--mute:#9aa0aa;--acc:#ffc21a;--acc-ink:#1a1400;--ok:#3ecf7a;--err:#ff6b5b;--blue:#5aa9ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:900px;margin:0 auto;padding:16px}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+a{color:var(--blue)}
+
+.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;justify-content:space-between}
+h1{margin:0;font-size:26px}
+h1 small{color:var(--mute);font-size:15px;font-weight:400;margin-left:8px}
+h2{font-size:19px;margin:0 0 12px}
+
+/* Дни */
+.days{display:flex;gap:8px;align-items:center;margin:16px 0;flex-wrap:wrap}
+.nav{min-width:44px;min-height:44px;background:var(--card);border:1px solid var(--line);border-radius:12px;cursor:pointer}
+.cur{font-weight:700;font-size:18px;margin:0 6px}
+.today{padding:0 14px}
+
+/* Сводка */
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:16px}
+.stat{background:var(--card);border-radius:14px;padding:12px}
+.stat b{display:block;font-size:24px;line-height:1.2}
+.stat span{color:var(--mute);font-size:13px}
+@media(max-width:600px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Загрузка по часам */
+.load{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:2px;margin-bottom:4px}
+.load i{height:28px;border-radius:3px;background:var(--line)}
+.load i.h1{background:#7a6420}.load i.h2{background:var(--acc)}
+.load i.now{outline:2px solid var(--ok)}
+.ticks{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));color:var(--mute);font-size:12px;margin-bottom:20px}
+
+/* Записи */
+.list{display:grid;gap:8px}
+.rec{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:0 14px 14px 0;padding:12px}
+.rec.arrived{border-left-color:var(--ok)}
+.rec.noshow{border-left-color:var(--err);opacity:.6}
+.rec .t{font-size:20px;font-weight:700}
+.rec .t small{display:block;font-size:12px;color:var(--mute);font-weight:400}
+.rec .who{font-weight:600}
+.rec .what{color:var(--mute);font-size:14px}
+.tag{display:inline-block;font-size:12px;border-radius:6px;padding:1px 6px;margin-left:6px;background:var(--line);color:var(--mute);white-space:nowrap}
+.acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.a{min-height:40px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);cursor:pointer;white-space:nowrap}
+.a.ok.on{background:var(--ok);border-color:var(--ok);color:#06260f}
+.a.no.on{background:var(--err);border-color:var(--err);color:#2b0703}
+.a.del{border:0;background:none;color:var(--mute);font-size:20px;padding:0 8px}
+.empty{color:var(--mute);text-align:center;padding:32px;background:var(--card);border-radius:14px}
+@media(max-width:600px){.rec{grid-template-columns:56px minmax(0,1fr)}.acts{grid-column:1/-1;justify-content:flex-start}}
+
+/* Форма */
+.form{background:var(--card);border-radius:14px;padding:16px;margin-top:24px}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:600px){.row{grid-template-columns:minmax(0,1fr)}}
+label{display:block;font-size:14px;color:var(--mute);margin:10px 0 4px}
+.field{width:100%;min-height:48px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:0 12px;font-size:16px}
+.checks{display:flex;flex-wrap:wrap;gap:6px}
+.checks label{margin:0;display:flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;color:var(--ink);cursor:pointer}
+.checks input{accent-color:var(--acc);width:18px;height:18px}
+.btn{margin-top:16px;min-height:50px;padding:0 24px;border:0;border-radius:12px;background:var(--acc);color:var(--acc-ink);font-weight:700;cursor:pointer}
+.err{color:var(--err);font-size:14px;min-height:20px;margin:8px 0 0}
+.undo{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:12px;padding:10px 14px;display:none;gap:12px;align-items:center}
+.undo.show{display:flex}
+.rec.cancelled{border-left-color:var(--mute);opacity:.45}
+.login{max-width:360px;margin:15vh auto;padding:24px;background:var(--card);border-radius:16px}
+.login[hidden],.wrap[hidden]{display:none}
+.offline{background:#5a2018;color:#ffd9d3;border-radius:10px;padding:8px 12px;margin:12px 0 0;font-size:14px}
+.undo button{background:none;border:0;color:#c48a00;font-weight:700;cursor:pointer}
+</style>
+</head>
+<body>
+<form class="login" id="login" hidden>
+  <h2>Вход для администратора</h2>
+  <label for="key">Пароль</label>
+  <input class="field" id="key" type="password" autocomplete="current-password">
+  <p class="err" id="lErr" aria-live="polite"></p>
+  <button class="btn" type="submit">Войти</button>
+</form>
+<div class="wrap" id="app" hidden>
+  <div class="top">
+    <h1 id="title"></h1>
+    <a href="index.html">Открыть запись для клиентов →</a>
+  </div>
+
+  <div class="days">
+    <button class="nav" id="prev" aria-label="Предыдущий день">←</button>
+    <span class="cur" id="cur"></span>
+    <button class="nav" id="next" aria-label="Следующий день">→</button>
+    <button class="nav today" id="today">Сегодня</button>
+  </div>
+
+  <p class="offline" id="offline" hidden>Нет связи с сервером. Данные могут быть неактуальны.</p>
+  <div class="stats" id="stats"></div>
+
+  <h2>Загрузка постов</h2>
+  <div class="load" id="load"></div>
+  <div class="ticks"><span>00</span><span>04</span><span>08</span><span>12</span><span>16</span><span>20</span></div>
+
+  <h2>Записи</h2>
+  <div class="list" id="list"></div>
+
+  <form class="form" id="form">
+    <h2>Добавить запись по телефону</h2>
+    <label>Услуги</label>
+    <div class="checks" id="fServices"></div>
+    <div class="row">
+      <div><label for="fRadius">Радиус</label><select class="field" id="fRadius"></select></div>
+      <div><label for="fTime">Время (только свободное)</label><select class="field" id="fTime"></select></div>
+      <div><label for="fName">Имя клиента</label><input class="field" id="fName" autocomplete="off"></div>
+      <div><label for="fPhone">Телефон</label><input class="field" id="fPhone" type="tel" placeholder="+7 900 000-00-00" autocomplete="off"></div>
+    </div>
+    <p class="err" id="fErr" aria-live="polite"></p>
+    <button class="btn" type="submit">Добавить в расписание</button>
+  </form>
+</div>
+<div class="undo" id="undo"><span id="undoText"></span><button id="undoBtn">Вернуть</button></div>
+
+<script src="config.js"></script>
+<script>
+{
+const C = window.CONFIG;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate());
+const hm = m => pad(Math.floor(m/60)) + ':' + pad(m%60);
+const rub = n => n.toLocaleString('ru-RU') + ' ₽';
+const DOW = ['воскресенье','понедельник','вторник','среда','четверг','пятница','суббота'];
+const MON = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+const svc = id => C.services.find(s => s.id === id);
+const active = b => b.status !== 'noshow' && b.status !== 'cancelled';
+
+// ---------- Пароль и запросы ----------
+let key = '';
+try { key = localStorage.getItem('shinomontazh-admin') || ''; } catch(e) {}
+async function api(url, opts = {}) {
+  const r = await fetch(url, { ...opts, headers: { 'Content-Type': 'application/json', 'X-Admin-Key': key } });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin('Неверный пароль'); throw new Error('401'); }
+  if (!r.ok) throw Object.assign(new Error(data.error || 'Ошибка сервера'), { status: r.status });
+  return data;
+}
+function showLogin(msg){ $('app').hidden = true; $('login').hidden = false; $('lErr').textContent = msg || ''; $('key').focus(); }
+$('login').addEventListener('submit', async e => {
+  e.preventDefault();
+  key = $('key').value;
+  try { await api('/api/admin/check'); } catch(err) { if (err.message !== '401') $('lErr').textContent = 'Нет связи с сервером'; return; }
+  try { localStorage.setItem('shinomontazh-admin', key); } catch(e) {}
+  start();
+});
+let timer = null;
+function start(){
+  $('login').hidden = true; $('app').hidden = false;
+  refresh();
+  if (!timer) timer = setInterval(refresh, 15000); // новые онлайн-записи появляются сами
+}
+
+let bookings = [];
+let day = new Date(); day.setHours(0,0,0,0);
+let lastDeleted = null, undoTimer = null;
+
+async function refresh(){
+  try {
+    bookings = await api('/api/admin/bookings?date=' + ymd(day));
+    $('offline').hidden = true;
+  } catch(e) {
+    if (e.message === '401') return;
+    $('offline').hidden = false;
+  }
+  render();
+}
+
+function busyAt(minute){
+  return bookings.filter(b => active(b) && minute >= b.start && minute < b.start + b.dur).length;
+}
+function slotFree(start, dur){
+  for (let m = start; m < start + dur; m += C.slotStep) {
+    if (m >= 24*60 || busyAt(m) >= C.posts) return false;
+  }
+  return true;
+}
+
+$('title').innerHTML = esc(C.name) + '<small>расписание</small>';
+
+function render(){
+  const isToday = ymd(day) === ymd(new Date());
+  $('cur').textContent = day.getDate() + ' ' + MON[day.getMonth()] + ', ' + DOW[day.getDay()];
+
+  const list = [...bookings].sort((a, b) => a.start - b.start);
+  const live = list.filter(b => b.status !== 'cancelled');
+  const money = list.filter(active).reduce((a, b) => a + b.total, 0);
+  $('stats').innerHTML =
+    '<div class="stat"><b>' + live.length + '</b><span>записей</span></div>' +
+    '<div class="stat"><b>' + rub(money) + '</b><span>ожидаемая выручка</span></div>' +
+    '<div class="stat"><b>' + list.filter(b => b.status === 'arrived').length + '</b><span>приехали</span></div>' +
+    '<div class="stat"><b>' + list.filter(b => b.status === 'noshow').length + '</b><span>не приехали</span></div>';
+
+  const nowH = new Date().getHours();
+  let cells = '';
+  for (let h = 0; h < 24; h++) {
+    let max = 0;
+    for (let m = h*60; m < h*60 + 60; m += C.slotStep) max = Math.max(max, busyAt(m));
+    cells += '<i class="' + (max >= C.posts ? 'h2' : max > 0 ? 'h1' : '') + (isToday && h === nowH ? ' now' : '') + '" title="' + pad(h) + ':00 — занято постов: ' + max + ' из ' + C.posts + '"></i>';
+  }
+  $('load').innerHTML = cells;
+
+  $('list').innerHTML = list.length ? list.map(b =>
+    '<div class="rec ' + b.status + '" data-id="' + esc(b.id) + '">' +
+      '<div class="t">' + hm(b.start) + '<small>до ' + hm(b.start + b.dur) + '</small></div>' +
+      '<div><div class="who">' + esc(b.name) +
+        '<span class="tag">' + (b.source === 'phone' ? 'по телефону' : 'онлайн') + '</span>' +
+        (b.status === 'cancelled' ? '<span class="tag">отменена</span>' : '') + '</div>' +
+      '<div class="what">' + b.services.map(id => esc(svc(id)?.title || id)).join(', ') + ' · R' + b.radius + ' · ' + rub(b.total) + '</div>' +
+      '<a href="tel:' + esc(b.phone.replace(/[^\d+]/g, '')) + '">' + esc(b.phone) + '</a></div>' +
+      (b.status === 'cancelled' ? '' :
+      '<div class="acts">' +
+        '<button class="a ok' + (b.status === 'arrived' ? ' on' : '') + '" data-act="arrived">Приехал</button>' +
+        '<button class="a no' + (b.status === 'noshow' ? ' on' : '') + '" data-act="noshow">Не приехал</button>' +
+        '<button class="a del" data-act="cancelled" aria-label="Отменить запись">×</button>' +
+      '</div>') + '</div>'
+  ).join('') : '<div class="empty">На этот день записей нет</div>';
+
+  fillTimes();
+}
+
+// ---------- Действия с записями ----------
+async function setStatus(b, status){
+  try { await api('/api/bookings/' + b.id, { method: 'PATCH', body: JSON.stringify({ status }) }); }
+  catch(e) { if (e.message !== '401') showUndo(e.message, false); }
+  refresh();
+}
+$('list').addEventListener('click', e => {
+  const btn = e.target.closest('[data-act]'); if (!btn) return;
+  const b = bookings.find(x => x.id === btn.closest('.rec').dataset.id); if (!b) return;
+  const act = btn.dataset.act;
+  if (act === 'cancelled') { lastDeleted = { b, prev: b.status }; showUndo('Запись ' + hm(b.start) + ' отменена', true); return setStatus(b, 'cancelled'); }
+  setStatus(b, b.status === act ? 'new' : act); // повторный клик снимает отметку
+});
+function showUndo(text, canUndo){
+  $('undoText').textContent = text;
+  $('undoBtn').hidden = !canUndo;
+  $('undo').classList.add('show');
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => $('undo').classList.remove('show'), 6000);
+}
+$('undoBtn').onclick = () => {
+  $('undo').classList.remove('show');
+  if (lastDeleted) { setStatus(lastDeleted.b, lastDeleted.prev); lastDeleted = null; }
+};
+
+// ---------- Форма ----------
+$('fServices').innerHTML = C.services.map(s => '<label><input type="checkbox" value="' + s.id + '">' + esc(s.title) + '</label>').join('');
+$('fRadius').innerHTML = C.radii.map(r => '<option value="' + r + '"' + (r === 16 ? ' selected' : '') + '>R' + r + '</option>').join('');
+const chosen = () => [...$('fServices').querySelectorAll('input:checked')].map(i => i.value);
+const dur = ids => ids.reduce((a, id) => a + svc(id).min, 0);
+
+function fillTimes(){
+  const d = dur(chosen()) || C.slotStep;
+  const isToday = ymd(day) === ymd(new Date());
+  const nowMin = new Date().getHours()*60 + new Date().getMinutes();
+  const prev = $('fTime').value;
+  let opts = '';
+  for (let m = 0; m < 24*60; m += C.slotStep) {
+    if (isToday && m < nowMin - C.slotStep) continue; // можно записать «прямо сейчас»
+    if (slotFree(m, d)) opts += '<option value="' + m + '">' + hm(m) + '</option>';
+  }
+  $('fTime').innerHTML = opts || '<option value="">Свободного времени нет</option>';
+  if ([...$('fTime').options].some(o => o.value === prev)) $('fTime').value = prev;
+}
+$('fServices').addEventListener('change', () => { $('fErr').textContent = ''; fillTimes(); });
+['fName','fPhone'].forEach(id => $(id).addEventListener('input', () => { $('fErr').textContent = ''; }));
+
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const ids = chosen();
+  if (!ids.length) return $('fErr').textContent = 'Отметьте хотя бы одну услугу';
+  if ($('fTime').value === '') return $('fErr').textContent = 'Нет свободного времени — выберите другой день';
+  try {
+    await api('/api/bookings', { method: 'POST', body: JSON.stringify({
+      source: 'phone', date: ymd(day), start: +$('fTime').value, services: ids,
+      radius: +$('fRadius').value, name: $('fName').value, phone: $('fPhone').value }) });
+  } catch(err) {
+    if (err.message !== '401') $('fErr').textContent = err.message;
+    return refresh();
+  }
+  $('form').reset();
+  $('fRadius').value = 16;
+  await refresh();
+  $('list').scrollIntoView({ behavior: 'smooth' });
+});
+
+// ---------- Навигация по дням ----------
+$('prev').onclick = () => { day.setDate(day.getDate() - 1); refresh(); };
+$('next').onclick = () => { day.setDate(day.getDate() + 1); refresh(); };
+$('today').onclick = () => { day = new Date(); day.setHours(0,0,0,0); refresh(); };
+
+// Старт: проверяем сохранённый пароль
+(async () => {
+  if (!key) return showLogin();
+  try { await api('/api/admin/check'); } catch(e) { if (e.message !== '401') showLogin('Нет связи с сервером'); return; }
+  start();
+})();
+}
+</script>
+</body>
+</html>

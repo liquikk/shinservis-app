@@ -1,0 +1,12 @@
+{
+  "name": "shinomontazh-zapis",
+  "version": "0.1.0",
+  "description": "Онлайн-запись на шиномонтаж: страница для клиентов, расписание для администратора и сервер",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
