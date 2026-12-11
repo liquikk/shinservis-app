@@ -69,7 +69,7 @@ test('подключение администратора по паролю', as
   await msg(100, '/admin неверный'); await flush();
   assert.match(texts(100).at(-1), /Неверный пароль/);
   await msg(100, '/admin test-pass-1'); await flush();
-  assert.match(texts(100).at(-1), /Готово/);
+  assert.ok(texts(100).some(x => /Готово! Вы администратор/.test(x)));
   assert.deepEqual(app.store.tgAdmins(), [100]);
   await msg(300, '/today'); await flush();
   assert.doesNotMatch(texts(300).join(), /📋/); // чужой не видит расписание
@@ -151,13 +151,61 @@ test('меню бота: кнопки клиента, «Мои записи» с
   await msg(600, '📍 Адрес и телефон'); await flush();
   assert.match(texts(600).at(-1), /Демонстрационная/);
 
-  // Администратор: пароль удаляется из чата, появляются кнопки и команды только для этого чата
+  // Администратор: пароль удаляется из чата, свои кнопки и команды, без клиентских
   await bot._handle({ message: { chat: { id: 700, type: 'private' }, message_id: 42, text: '/admin test-pass-1' } }); await flush();
-  assert.ok(sent.some(m => m.method === 'deleteMessage' && m.chat_id === 700 && m.message_id === 42));
-  assert.ok(sent.some(m => m.method === 'setMyCommands' && m.scope?.chat_id === 700 && m.commands.some(c => c.command === 'today')));
-  assert.ok(sent.filter(m => m.chat_id === 700).at(-1).reply_markup.keyboard.flat().some(x => x.text === '📋 Сегодня'));
+  const out = sent.filter(m => m.chat_id === 700);
+  assert.ok(sent.some(m => m.method === 'deleteMessage' && m.chat_id === 700 && m.message_id === 42), 'пароль удалён');
+  const cmds = sent.filter(m => m.method === 'setMyCommands' && m.scope?.chat_id === 700).at(-1).commands.map(c => c.command);
+  assert.deepEqual(cmds, ['panel', 'today', 'tomorrow', 'stop'], 'команды только администратора');
+  const menu = sent.filter(m => m.method === 'setChatMenuButton' && m.chat_id === 700).at(-1);
+  assert.equal(menu.menu_button.web_app.url, 'https://example.ru/admin', 'кнопка меню открывает админку');
+  const kb = out.find(m => m.reply_markup?.keyboard).reply_markup.keyboard.flat().map(b => b.text);
+  assert.deepEqual(kb, ['🛠 Админка', '📋 Сегодня', '📋 Завтра', '🔕 Отключить уведомления'], 'клавиатура без клиентских кнопок');
+  assert.equal(out.at(-1).reply_markup.inline_keyboard[0][0].web_app.url, 'https://example.ru/admin');
+
+  // Клиентские команды у администратора не работают — показывается его меню
+  for (const t of ['/start', '/my', '🗂 Мои записи', '📅 Записаться']) {
+    await msg(700, t); await flush();
+    const last = sent.filter(m => m.chat_id === 700).at(-1);
+    assert.match(last.text, /меню администратора/, t);
+    assert.ok(!last.reply_markup.keyboard.flat().some(b => b.text === '🗂 Мои записи'));
+  }
+  await msg(700, '🛠 Админка'); await flush();
+  assert.equal(sent.filter(m => m.chat_id === 700).at(-1).reply_markup.inline_keyboard[0][0].web_app.url, 'https://example.ru/admin');
   await msg(700, '📋 Завтра'); await flush();
   assert.match(texts(700).at(-1), /📋|записей нет/);
+
+  // Вход в админку из Telegram: только подключённый администратор и только с настоящей подписью
+  const login = async initData => fetch(base + '/api/admin/tg-login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' }, body: JSON.stringify({ initData }) });
+  const okLogin = await login(signInitData({ id: 700, first_name: 'Админ' }));
+  assert.equal(okLogin.status, 200);
+  assert.match(okLogin.headers.get('set-cookie'), /Secure/);
+  const cookie = okLogin.headers.get('set-cookie').split(';')[0];
+  assert.equal((await fetch(base + '/api/admin/me', { headers: { Cookie: cookie } })).status, 200);
+  assert.equal((await login(signInitData({ id: 600, first_name: 'Клиент' }))).status, 403);
+  assert.equal((await login(signInitData({ id: 700 }, 'чужой:токен'))).status, 401);
+
   await msg(700, '🔕 Отключить уведомления'); await flush();
   assert.ok(!app.store.tgAdmins().includes(700));
+  assert.ok(sent.some(m => m.method === 'setChatMenuButton' && m.chat_id === 700 && !m.menu_button), 'кнопка меню сброшена');
+  assert.equal((await login(signInitData({ id: 700 }))).status, 403);
+});
+
+test('режим вебхука: Telegram сам присылает сообщения, чужие запросы отклоняются', async () => {
+  assert.ok(sent.some(m => m.method === 'deleteWebhook'), 'в режиме polling старый вебхук снимается');
+  const hook = createApp({ log: silent, jobs: false, env: { DATA_DIR: tmpDir(), SEED_FILE: path.join(__dirname, 'fixtures/seed-24h.json'),
+    ADMIN_KEY: 'test-pass-1', BOT_TOKEN: TOKEN, TG_API: 'http://127.0.0.1:' + mock.address().port, PUBLIC_URL: 'https://hook.example.ru', TG_WEBHOOK: '1' } });
+  const url = 'http://127.0.0.1:' + await hook.start(0, '127.0.0.1');
+  try {
+    const set = sent.filter(m => m.method === 'setWebhook').at(-1);
+    assert.equal(set.url, 'https://hook.example.ru/tg/webhook');
+    assert.match(set.secret_token, /^[a-f0-9]{48}$/);
+    const post = (secret, update) => fetch(url + '/tg/webhook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret }, body: JSON.stringify(update) });
+    const update = { update_id: 1, message: { chat: { id: 900, type: 'private' }, text: '/start' } };
+    assert.equal((await post('wrong', update)).status, 403);
+    assert.equal((await post(set.secret_token, update)).status, 200);
+    await new Promise(r => setTimeout(r, 50));
+    await hook.bot._flush();
+    assert.ok(sent.some(m => m.chat_id === 900 && /Здравствуйте/.test(m.text)));
+  } finally { await hook.stop(); }
 });

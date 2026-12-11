@@ -400,5 +400,29 @@
       if (S.tab === 'day') loadDay(); else if (S.tab === 'week') loadWeek();
     }, 20000);
   }
-  try { await api('/api/admin/me'); start(); } catch (e) { if (e.status !== 401) showLogin(e.message); }
+  // Открыли из Telegram (кнопка «Админка» в боте) — входим без пароля:
+  // сервер проверит подпись Telegram и что этот аккаунт подключён как администратор
+  async function telegramLogin() {
+    if (!/tgWebAppData/.test(location.hash + location.search)) return false;
+    await new Promise(resolve => {
+      const s = document.createElement('script');
+      s.src = 'https://telegram.org/js/telegram-web-app.js';
+      s.onload = s.onerror = resolve;
+      setTimeout(resolve, 4000);
+      document.head.appendChild(s);
+    });
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (!tg || !tg.initData) return false;
+    tg.ready(); tg.expand();
+    try { tg.setHeaderColor('#16181c'); tg.setBackgroundColor('#16181c'); } catch (e) {}
+    $('logout').hidden = true; // выход внутри Telegram не нужен
+    try { await api('/api/admin/tg-login', { method: 'POST', body: { initData: tg.initData } }); return true; }
+    catch (e) { showLogin(e.message); return 'failed'; }
+  }
+
+  const viaTelegram = await telegramLogin();
+  if (viaTelegram === true) start();
+  else if (viaTelegram !== 'failed') {
+    try { await api('/api/admin/me'); start(); } catch (e) { if (e.status !== 401) showLogin(e.message); }
+  }
 })();

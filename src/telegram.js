@@ -30,10 +30,15 @@ function verifyInitData(initData, botToken, maxAgeSec = 24 * 3600) {
   try { const user = JSON.parse(params.get('user')); return user && Number.isInteger(user.id) ? user : null; } catch { return null; }
 }
 
-function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', publicUrl = '', log = console }) {
+// webhook: true — Telegram сам присылает сообщения на наш HTTPS-адрес (нужно для хостингов,
+// где сервер «засыпает»: входящее сообщение его разбудит). Иначе — long polling.
+function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', publicUrl = '', webhook = false, log = console }) {
   const API = apiBase.replace(/\/$/, '') + '/bot' + token + '/';
   const cfg = () => B.getConfig(store);
   const webAppUrl = /^https:\/\//.test(publicUrl) ? publicUrl.replace(/\/$/, '') + '/' : null;
+  // Секрет вебхука: Telegram присылает его в заголовке, чужие запросы отбрасываем
+  const webhookSecret = crypto.createHash('sha256').update('webhook:' + token).digest('hex').slice(0, 48);
+  const useWebhook = !!(webhook && webAppUrl);
   const adminLimiter = require('./auth').rateLimiter(5, 15 * 60000);
   let username = null, running = false, online = false;
   const timers = [];
@@ -112,13 +117,30 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
       if (me.ok) username = me.result.username;
       else log.warn('Telegram: ' + (me.network ? 'нет связи (включён ли VPN?)' : me.description));
       await setupMenu();
-      poll();
+      if (useWebhook) {
+        const r = await call('setWebhook', { url: webAppUrl + 'tg/webhook', secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'] });
+        if (r.ok) log.info('Telegram: сообщения приходят через вебхук ' + webAppUrl + 'tg/webhook');
+        else log.warn('Telegram: не удалось включить вебхук: ' + r.description);
+      } else {
+        // Если раньше был включён вебхук, getUpdates не работает — выключаем его
+        await call('deleteWebhook', {});
+        poll();
+      }
       timers.push(setInterval(flush, 3000), setInterval(jobs, 60000));
       jobs();
       return me.ok;
     },
     async stop() { running = false; timers.forEach(clearInterval); if (flushing) await flushing; },
     // Для тестов
+    // Входящее обновление от Telegram через вебхук
+    async handleWebhook(secret, update) {
+      const a = Buffer.from(String(secret || '')), b = Buffer.from(webhookSecret);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+      if (!username) { const me = await call('getMe'); if (me.ok) username = me.result.username; }
+      handle(update).catch(e => log.error('Telegram: ошибка обработки', e));
+      return true;
+    },
+    useWebhook,
     _handle: update => handle(update), _jobs: () => jobs(), _flush: () => flush(), _testing: false
   };
 
@@ -128,26 +150,38 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     { command: 'my', description: 'Мои записи' },
     { command: 'contacts', description: 'Адрес и телефон' }
   ];
-  const ADMIN_COMMANDS = CLIENT_COMMANDS.concat(
+  // У администратора — только свои команды, без клиентских
+  const ADMIN_COMMANDS = [
+    { command: 'panel', description: 'Открыть админку' },
     { command: 'today', description: 'Записи на сегодня' },
     { command: 'tomorrow', description: 'Записи на завтра' },
     { command: 'stop', description: 'Отключить уведомления' }
-  );
+  ];
   // Кнопки внизу экрана вместо клавиатуры
-  const BTN = { book: '📅 Записаться', my: '🗂 Мои записи', contacts: '📍 Адрес и телефон', today: '📋 Сегодня', tomorrow: '📋 Завтра', stop: '🔕 Отключить уведомления' };
+  const BTN = { book: '📅 Записаться', my: '🗂 Мои записи', contacts: '📍 Адрес и телефон',
+    panel: '🛠 Админка', today: '📋 Сегодня', tomorrow: '📋 Завтра', stop: '🔕 Отключить уведомления' };
   const clientKeyboard = () => ({ reply_markup: { resize_keyboard: true, is_persistent: true,
     keyboard: [[{ text: BTN.book }], [{ text: BTN.my }, { text: BTN.contacts }]] } });
   const adminKeyboard = () => ({ reply_markup: { resize_keyboard: true, is_persistent: true,
-    keyboard: [[{ text: BTN.today }, { text: BTN.tomorrow }], [{ text: BTN.book }, { text: BTN.my }], [{ text: BTN.stop }]] } });
+    keyboard: [[{ text: BTN.panel }], [{ text: BTN.today }, { text: BTN.tomorrow }], [{ text: BTN.stop }]] } });
   const keyboardFor = chat => store.tgAdmins().includes(chat) ? adminKeyboard() : clientKeyboard();
   // Кнопка мини-приложения работает только с HTTPS-адресом
   const bookButton = () => webAppUrl ? { reply_markup: { inline_keyboard: [[{ text: '📅 Записаться', web_app: { url: webAppUrl } }]] } } : {};
+  const adminUrl = webAppUrl ? webAppUrl + 'admin' : null;
+  const panelButton = () => ({ reply_markup: { inline_keyboard: [[{ text: '🛠 Открыть админку', web_app: { url: adminUrl } }]] } });
+  // Кнопка меню слева от поля ввода: у клиентов — запись, у администратора — админка
+  const adminMenuButton = chat => adminUrl
+    ? call('setChatMenuButton', { chat_id: chat, menu_button: { type: 'web_app', text: 'Админка', web_app: { url: adminUrl } } })
+    : call('setChatMenuButton', { chat_id: chat, menu_button: { type: 'commands' } });
 
   async function setupMenu() {
     await call('setMyCommands', { commands: CLIENT_COMMANDS });
-    for (const id of store.tgAdmins()) await call('setMyCommands', { commands: ADMIN_COMMANDS, scope: { type: 'chat', chat_id: id } });
     if (webAppUrl) await call('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Записаться', web_app: { url: webAppUrl } } });
     else await call('setChatMenuButton', { menu_button: { type: 'commands' } });
+    for (const id of store.tgAdmins()) {
+      await call('setMyCommands', { commands: ADMIN_COMMANDS, scope: { type: 'chat', chat_id: id } });
+      await adminMenuButton(id);
+    }
   }
 
   // ---------- Входящие ----------
@@ -202,6 +236,27 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
       `<b>${V.minToTime(b.start)}</b> ${who(b)}${b.status === 'arrived' ? ' ✅' : b.confirmed ? ' 👍' : ''}\n${esc(b.items.map(x => x.title).join(', '))} · R${b.radius}`).join('\n\n'), adminKeyboard());
   }
 
+  // Сообщения администратора: только его кнопки и команды
+  function onAdminMessage(chat, text) {
+    if (text === '/stop' || text === BTN.stop) {
+      store.removeTgAdmin(chat);
+      call('deleteMyCommands', { scope: { type: 'chat', chat_id: chat } });
+      call('setChatMenuButton', { chat_id: chat }); // вернуть кнопку меню как у всех
+      return send(chat, 'Уведомления отключены, вы больше не администратор в этом чате. Подключиться снова: /admin пароль', clientKeyboard());
+    }
+    if (text === '/today' || text === BTN.today) return daySchedule(chat, 0);
+    if (text === '/tomorrow' || text === BTN.tomorrow) return daySchedule(chat, 1);
+    if (text === '/panel' || text === BTN.panel) {
+      if (adminUrl) return send(chat, 'Админка откроется прямо в Telegram:', panelButton());
+      return send(chat, 'Чтобы админка открывалась из Telegram, серверу нужен HTTPS-адрес (PUBLIC_URL в .env). Пока откройте её в браузере на компьютере: /admin', adminKeyboard());
+    }
+    const start = text.match(/^\/start\s+([a-f0-9]{16})$/);
+    if (start) return send(chat, 'Это ссылка для клиента. Вы подключены как администратор — чтобы проверить клиентскую часть, используйте другой аккаунт Telegram.', adminKeyboard());
+    const conf = cfg();
+    const today = store.bookingsOn(B.nowLocal(conf).date).filter(B.isActive).length;
+    return send(chat, `🛠 ${esc(conf.business.name)} — меню администратора\nСегодня записей: ${today}`, adminKeyboard());
+  }
+
   function onMessage(msg) {
     if (msg.chat.type !== 'private') return; // в группах не работаем
     const chat = msg.chat.id;
@@ -218,6 +273,9 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
       send(chat, 'Готово, запись привязана к этому чату.', keyboardFor(chat));
       return api.confirmToClient(linked);
     }
+    const isAdmin = store.tgAdmins().includes(chat);
+    if (isAdmin && !text.startsWith('/admin')) return onAdminMessage(chat, text);
+
     if (text === '/start' || text === '/help') {
       send(chat, `Здравствуйте! Это бот ${esc(c.name)} 🛞\n\n` +
         'Здесь можно записаться, посмотреть и отменить свои записи. Перед визитом пришлю напоминание.' +
@@ -234,19 +292,16 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     if (adm) {
       if (!adminLimiter.hit('chat:' + chat).ok) return send(chat, 'Слишком много попыток. Попробуйте через 15 минут.');
       if (!auth.check(adm[1])) return send(chat, 'Неверный пароль.');
+      if (msg.message_id) call('deleteMessage', { chat_id: chat, message_id: msg.message_id }); // убираем пароль из переписки
+      if (isAdmin) return send(chat, 'Этот чат уже подключён как администратор.', adminKeyboard());
       store.addTgAdmin(chat);
       call('setMyCommands', { commands: ADMIN_COMMANDS, scope: { type: 'chat', chat_id: chat } });
-      if (msg.message_id) call('deleteMessage', { chat_id: chat, message_id: msg.message_id }); // убираем пароль из переписки
-      return send(chat, 'Готово! Сюда будут приходить новые записи, отмены и отзывы.\nКнопки внизу: записи на сегодня и завтра, отключение уведомлений.', adminKeyboard());
+      adminMenuButton(chat);
+      send(chat, 'Готово! Вы администратор. Сюда будут приходить новые записи, отмены и отзывы.\n\n' +
+        (adminUrl ? 'Админка открывается кнопкой «Админка» — без пароля, Telegram подтверждает, что это вы.' : 'Кнопка админки в Telegram появится, когда у сервера будет HTTPS-адрес (PUBLIC_URL).'), adminKeyboard());
+      if (adminUrl) send(chat, 'Открыть админку:', panelButton());
+      return;
     }
-    const isAdmin = store.tgAdmins().includes(chat);
-    if ((text === '/stop' || text === BTN.stop) && isAdmin) {
-      store.removeTgAdmin(chat);
-      call('deleteMyCommands', { scope: { type: 'chat', chat_id: chat } });
-      return send(chat, 'Уведомления отключены. Включить снова: /admin пароль', clientKeyboard());
-    }
-    if ((text === '/today' || text === BTN.today) && isAdmin) return daySchedule(chat, 0);
-    if ((text === '/tomorrow' || text === BTN.tomorrow) && isAdmin) return daySchedule(chat, 1);
 
     // Клиент пишет, что не понравилось, после низкой оценки
     const fb = text && !text.startsWith('/') ? store.awaitingFeedback(chat) : null;

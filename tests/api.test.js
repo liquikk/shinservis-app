@@ -71,6 +71,7 @@ test('админка закрыта без входа, вход с пароле�
   assert.equal(r.status, 200);
   const set = r.headers.get('set-cookie');
   assert.match(set, /HttpOnly/); assert.match(set, /SameSite=Strict/);
+  assert.doesNotMatch(set, /Secure/); // вход по http (localhost, локальная сеть) — иначе браузер не сохранит cookie
   cookie = set.split(';')[0];
   assert.equal((await req('GET', '/api/admin/me')).status, 200);
 });

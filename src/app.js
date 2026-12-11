@@ -43,9 +43,7 @@ function createApp(opts = {}) {
   if (auth.generatedPassword) log.warn(`Пароль администратора: ${auth.generatedPassword} — смените его в настройках`);
   if (isDemo) demo.fill(store);
 
-  const bot = env.BOT_TOKEN ? createBot({ token: env.BOT_TOKEN, store, auth, apiBase: env.TG_API, publicUrl: env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || '', log }) : null;
-  const publicUrl = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || ''; // Render подставляет адрес сам
-  const secureCookie = /^https:/.test(publicUrl);
+  const bot = env.BOT_TOKEN ? createBot({ token: env.BOT_TOKEN, store, auth, apiBase: env.TG_API, publicUrl: env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || '', webhook: env.TG_WEBHOOK === '1', log }) : null;
 
   const bookingLimit = rateLimiter(10, 10 * 60000);  // попыток записи с одного IP за 10 минут
   const cancelLimit = rateLimiter(20, 10 * 60000);
@@ -53,6 +51,14 @@ function createApp(opts = {}) {
   const ipOf = req => env.TRUST_PROXY === '1'
     ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress
     : req.socket.remoteAddress;
+
+  // Cookie с пометкой Secure — только если запрос пришёл по HTTPS (напрямую, через туннель или прокси хостинга).
+  // Иначе браузер не сохранит её при входе по http://localhost или по адресу в локальной сети.
+  const isHttps = req => req.socket.encrypted || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+  function setSession(req, res) {
+    const s = auth.createSession();
+    res.setHeader('Set-Cookie', `sid=${s.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${s.maxAge}${isHttps(req) ? '; Secure' : ''}`);
+  }
 
   // ---------- Маршрутизация ----------
   const routes = [];
@@ -118,10 +124,18 @@ function createApp(opts = {}) {
     limit(loginLimit, 'login:' + ip);
     if (!auth.check(body.password)) throw new HttpError(401, 'Неверный пароль');
     loginLimit.reset('login:' + ip);
-    const s = auth.createSession();
-    // Secure — если сайт открыт по HTTPS (в том числе через туннель или прокси хостинга)
-    const https = secureCookie || req.headers['x-forwarded-proto'] === 'https';
-    res.setHeader('Set-Cookie', `sid=${s.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${s.maxAge}${https ? '; Secure' : ''}`);
+    setSession(req, res);
+    return { ok: true };
+  });
+  // Вход в админку из Telegram: подпись initData проверяется токеном бота,
+  // пускаем только тех, кто подключён командой /admin пароль
+  on('POST', '/api/admin/tg-login', ({ req, res, body }) => {
+    limit(loginLimit, 'tg:' + ipOf(req));
+    if (!bot) throw new HttpError(404, 'Бот не подключён');
+    const user = verifyInitData(body.initData, env.BOT_TOKEN, 3600);
+    if (!user) throw new HttpError(401, 'Не удалось подтвердить вход через Telegram — откройте админку заново из бота');
+    if (!store.tgAdmins().includes(user.id)) throw new HttpError(403, 'Этот Telegram не подключён как администратор. Напишите боту: /admin пароль');
+    setSession(req, res);
     return { ok: true };
   });
   on('POST', '/api/admin/logout', ({ req, res }) => {
@@ -246,6 +260,12 @@ function createApp(opts = {}) {
     return null;
   });
 
+  // Вебхук Telegram (включается TG_WEBHOOK=1)
+  on('POST', '/tg/webhook', async ({ req, body }) => {
+    if (!bot || !(await bot.handleWebhook(req.headers['x-telegram-bot-api-secret-token'], body))) throw new HttpError(403, 'Нет доступа');
+    return { ok: true };
+  });
+
   on('GET', '/healthz', () => ({ ok: true, telegram: bot ? bot.online : null }));
 
   // ---------- Обработчик запросов ----------
@@ -297,7 +317,8 @@ function createApp(opts = {}) {
   const server = http.createServer(handler);
   return {
     server, store, bot, auth, isDemo,
-    async start(port = Number(env.PORT) || 3000, host = '0.0.0.0') {
+    // Некоторые хостинги (alwaysdata) передают адрес для прослушивания в переменной IP
+    async start(port = Number(env.PORT) || 3000, host = env.IP || env.HOST || '0.0.0.0') {
       await new Promise(r => server.listen(port, host, r));
       if (bot) await bot.start();
       if (opts.jobs !== false) { daily(); timers.push(setInterval(daily, 10 * 60000)); }
