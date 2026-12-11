@@ -24,10 +24,20 @@
     return { ok: true, value: '+7' + d, pretty: formatPhone('+7' + d) };
   }
 
+  // Длина кода города: Шелехов — 39550, Иркутск и область — 395x, остальное — 3 цифры
+  function codeLength(d) {
+    if (/^39550/.test(d)) return 5;
+    if (/^395\d/.test(d)) return 4;
+    return 3;
+  }
   function formatPhone(e164) {
     const d = String(e164).replace(/\D/g, '').slice(-10);
     if (d.length !== 10) return String(e164);
-    return '+7 (' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6, 8) + '-' + d.slice(8);
+    const n = codeLength(d), rest = d.slice(n);
+    const tail = rest.length === 7 ? rest.slice(0, 3) + '-' + rest.slice(3, 5) + '-' + rest.slice(5)
+      : rest.length === 6 ? rest.slice(0, 2) + '-' + rest.slice(2, 4) + '-' + rest.slice(4)
+      : rest.slice(0, 1) + '-' + rest.slice(1, 3) + '-' + rest.slice(3);
+    return '+7 (' + d.slice(0, n) + ') ' + tail;
   }
 
   // Маска при вводе: «+7 (9», «+7 (902) 54» … — не мешает стирать

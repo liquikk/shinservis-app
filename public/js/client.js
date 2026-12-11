@@ -31,8 +31,10 @@
   $('name').innerHTML = esc(biz.name).replace(/(\d+)$/, '<b>$1</b>');
   $('tagline').textContent = biz.tagline;
   const allDay = C.schedule.hours.every(h => !h.off && h.open === '00:00' && h.close === '24:00');
-  const h0 = C.schedule.hours[1];
-  $('hours').textContent = allDay ? 'Круглосуточно, без выходных' : (h0.off ? 'График на сайте' : 'Пн ' + h0.open + '–' + h0.close);
+  const hs = C.schedule.hours, same = hs.every(h => !h.off && h.open === hs[0].open && h.close === hs[0].close);
+  const ht = hs[dateParts(C.today).dow];
+  $('hours').textContent = allDay ? 'Круглосуточно, без выходных' : same ? 'Ежедневно ' + hs[0].open + '–' + hs[0].close
+    : ht.off ? 'Сегодня выходной' : 'Сегодня ' + ht.open + '–' + ht.close;
   $('hours').hidden = false;
   $('phone').textContent = biz.phonePretty; $('phone').href = 'tel:' + biz.phone; $('phone').hidden = false;
   $('addr').textContent = biz.address; $('addr').hidden = false;

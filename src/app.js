@@ -38,8 +38,9 @@ function createApp(opts = {}) {
   if (auth.generatedPassword) log.warn(`Пароль администратора: ${auth.generatedPassword} — смените его в настройках`);
   if (isDemo) demo.fill(store);
 
-  const bot = env.BOT_TOKEN ? createBot({ token: env.BOT_TOKEN, store, auth, apiBase: env.TG_API, publicUrl: env.PUBLIC_URL, log }) : null;
-  const secureCookie = /^https:/.test(env.PUBLIC_URL || '');
+  const bot = env.BOT_TOKEN ? createBot({ token: env.BOT_TOKEN, store, auth, apiBase: env.TG_API, publicUrl: env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || '', log }) : null;
+  const publicUrl = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || ''; // Render подставляет адрес сам
+  const secureCookie = /^https:/.test(publicUrl);
 
   const bookingLimit = rateLimiter(6, 10 * 60000);   // новых записей с одного IP за 10 минут
   const cancelLimit = rateLimiter(20, 10 * 60000);

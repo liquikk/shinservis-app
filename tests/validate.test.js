@@ -6,6 +6,8 @@ test('телефон: принимает разные форматы и прив
   for (const v of ['+7 900 111-22-33', '8 (900) 111-22-33', '89001112233', '79001112233', '9001112233', '+7(900)1112233'])
     assert.equal(V.parsePhone(v).value, '+79001112233', v);
   assert.equal(V.parsePhone('8 (3952) 55-01-23').value, '+73952550123');
+  assert.equal(V.formatPhone('+73952550123'), '+7 (3952) 55-01-23');
+  assert.equal(V.formatPhone('+73955041234'), '+7 (39550) 4-12-34');
   assert.equal(V.parsePhone('+79001112233').pretty, '+7 (900) 111-22-33');
 });
 

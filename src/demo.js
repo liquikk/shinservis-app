@@ -25,7 +25,8 @@ function fill(store) {
       if (rand() > 0.32) continue;
       const services = [pick(c.services).id];
       if (rand() < 0.25) services.push(pick(c.services).id);
-      const phone = '+79' + String(Math.floor(rand() * 1e9)).padStart(9, '1');
+      // Заведомо вымышленные номера вида +7 (900) 000-12-34 — чтобы не попасть в чей-то настоящий
+      const phone = '+7900000' + String(1000 + Math.floor(rand() * 9000));
       try {
         const b = B.createBooking(store, { date, start: m, services, radius: pick([14, 15, 16, 16, 17, 17, 18]), name: pick(NAMES), phone }, { source: pick(['online', 'online', 'telegram', 'phone']) });
         const now = B.nowLocal(c);

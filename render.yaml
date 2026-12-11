@@ -1,0 +1,17 @@
+# Демо для портфолио на бесплатном тарифе Render.
+# Render → New → Blueprint → выберите этот репозиторий.
+services:
+  - type: web
+    name: shinny-dvor-demo
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm run demo
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DEMO
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
