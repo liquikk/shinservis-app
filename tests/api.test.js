@@ -37,7 +37,7 @@ test('публичные настройки без секретов', async () =
 
 test('онлайн-запись: проверки, занятое время, «мои записи», отмена', async () => {
   const s = await firstSlot();
-  const body = { date: s.date, start: s.start, services: ['change'], radius: 16, name: 'Иван', phone: '8 902 000-00-01', consent: true };
+  const body = { date: s.date, start: s.start, services: ['change'], radius: 16, name: 'Иван', phone: '8 900 111-22-33', consent: true };
   assert.equal((await req('POST', '/api/bookings', { ...body, phone: '12345678' })).data.field, 'phone');
   assert.equal((await req('POST', '/api/bookings', { ...body, consent: false })).data.field, 'consent');
   assert.equal((await req('POST', '/api/bookings', { ...body, website: 'spam' })).status, 400); // ловушка для ботов
@@ -47,8 +47,8 @@ test('онлайн-запись: проверки, занятое время, «
   assert.ok(r.data.token && r.data.tgCode);
   assert.equal(r.data.phone, undefined); // телефон обратно не отдаём
   // Второй пост — ещё одна запись, третья не помещается
-  assert.equal((await req('POST', '/api/bookings', { ...body, phone: '+79025444367' })).status, 201);
-  assert.equal((await req('POST', '/api/bookings', { ...body, phone: '+79025444368' })).status, 409);
+  assert.equal((await req('POST', '/api/bookings', { ...body, phone: '+79001112367' })).status, 201);
+  assert.equal((await req('POST', '/api/bookings', { ...body, phone: '+79001112368' })).status, 409);
   const my = await req('POST', '/api/my', { list: [{ id: r.data.id, token: r.data.token }, { id: r.data.id, token: 'x' }] });
   assert.equal(my.data[0].id, r.data.id); assert.equal(my.data[1], null);
   assert.equal((await req('DELETE', `/api/bookings/${r.data.id}?token=wrong`)).status, 404);
@@ -57,7 +57,7 @@ test('онлайн-запись: проверки, занятое время, «
 
 test('ограничение частоты записей с одного адреса', async () => {
   let last;
-  for (let i = 0; i < 6; i++) last = await req('POST', '/api/bookings', { date: '2026-01-01', start: 0, services: ['change'], radius: 16, name: 'Тест', phone: '+79020000001', consent: true });
+  for (let i = 0; i < 6; i++) last = await req('POST', '/api/bookings', { date: '2026-01-01', start: 0, services: ['change'], radius: 16, name: 'Тест', phone: '+79001112233', consent: true });
   assert.equal(last.status, 429);
 });
 

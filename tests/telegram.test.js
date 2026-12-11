@@ -51,7 +51,7 @@ const flush = async () => { await bot._flush(); app.store.db.exec('UPDATE outbox
 
 test.before(async () => {
   await new Promise(r => mock.listen(0, '127.0.0.1', r));
-  app = createApp({ log: silent, jobs: false, env: { DATA_DIR: tmpDir(), SEED_FILE: path.join(__dirname, '../config/seed.local.json'),
+  app = createApp({ log: silent, jobs: false, env: { DATA_DIR: tmpDir(), SEED_FILE: path.join(__dirname, 'fixtures/seed-24h.json'),
     ADMIN_KEY: 'test-pass-1', BOT_TOKEN: TOKEN, TG_API: 'http://127.0.0.1:' + mock.address().port, PUBLIC_URL: 'https://example.ru' } });
   base = 'http://127.0.0.1:' + await app.start(0, '127.0.0.1');
   bot = app.bot;
@@ -78,7 +78,7 @@ test('подключение администратора по паролю', as
 test('запись через мини-приложение: подтверждение клиенту и уведомление администратору', async () => {
   const s = soon(180);
   const r = await fetch(base + '/api/bookings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...s, services: ['change'], radius: 16, name: 'Пётр', phone: '+79020000001', consent: true, initData: signInitData({ id: 555, first_name: 'Пётр' }) }) });
+    body: JSON.stringify({ ...s, services: ['change'], radius: 16, name: 'Пётр', phone: '+79001112233', consent: true, initData: signInitData({ id: 555, first_name: 'Пётр' }) }) });
   const b = await r.json();
   assert.equal(r.status, 201);
   assert.equal(b.telegram, true); assert.equal(b.tgCode, null);

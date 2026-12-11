@@ -3,28 +3,28 @@ const assert = require('node:assert/strict');
 const V = require('../public/js/validate.js');
 
 test('телефон: принимает разные форматы и приводит к +7XXXXXXXXXX', () => {
-  for (const v of ['+7 (3952) 55-01-23', '8 (902) 000-00-01', '89020000001', '79020000001', '9020000001', '+7(902)0000001'])
-    assert.equal(V.parsePhone(v).value, '+79020000001', v);
+  for (const v of ['+7 900 111-22-33', '8 (900) 111-22-33', '89001112233', '79001112233', '9001112233', '+7(900)1112233'])
+    assert.equal(V.parsePhone(v).value, '+79001112233', v);
   assert.equal(V.parsePhone('8 (3952) 55-01-23').value, '+73952550123');
-  assert.equal(V.parsePhone('+79020000001').pretty, '+7 (902) 000-00-01');
+  assert.equal(V.parsePhone('+79001112233').pretty, '+7 (900) 111-22-33');
 });
 
 test('телефон: отклоняет случайные числа и мусор', () => {
   const bad = ['', '12345', '123456789012345', '+1 202 555 0123', '+44 20 7946 0958', '0123456789', '5551234567',
-    '+7 900 000-00-00', '+7 999 999-99-99', '+7 900 123-45-67', 'abc', '89020000001a', '+7 902 544 43 6', '++79020000001', '7+9020000001',
-    '1 902 000-00-01', '+7 (3952) 55-01-236'];
+    '+7 900 000-00-00', '+7 999 999-99-99', '+7 900 123-45-67', 'abc', '89001112233a', '+7 900 544 43 6', '++79001112233', '7+9001112233',
+    '1 900 111-22-33', '+7 900 111-22-336'];
   for (const v of bad) assert.equal(V.parsePhone(v).ok, false, 'должен быть отклонён: ' + v);
   assert.match(V.parsePhone('12345').error, /не хватает/);
-  assert.match(V.parsePhone('890200000011').error, /лишние/);
+  assert.match(V.parsePhone('890011122331').error, /лишние/);
   assert.match(V.parsePhone('+44 20 7946 0958').error, /российские/);
 });
 
 test('маска телефона при вводе', () => {
   assert.equal(V.maskPhone('8'), '+7');
   assert.equal(V.maskPhone('89'), '+7 (9');
-  assert.equal(V.maskPhone('8902544'), '+7 (902) 544');
-  assert.equal(V.maskPhone('89020000001'), '+7 (902) 000-00-01');
-  assert.equal(V.maskPhone('8902000000199999'), '+7 (902) 000-00-01');
+  assert.equal(V.maskPhone('8900544'), '+7 (900) 544');
+  assert.equal(V.maskPhone('89001112233'), '+7 (900) 111-22-33');
+  assert.equal(V.maskPhone('8900111223399999'), '+7 (900) 111-22-33');
 });
 
 test('имя', () => {

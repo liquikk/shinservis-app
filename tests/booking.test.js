@@ -5,7 +5,7 @@ const { memoryStore, at } = require('./helpers');
 
 // Пример: шиномонтаж 09:00–21:00, 2 поста, шаг 30 минут, запись не раньше чем через 30 минут
 const NOW = at('2026-12-10', '10:00'); // четверг, 10:00 по Иркутску
-const ok = (over = {}) => ({ date: '2026-12-10', start: 12 * 60, services: ['change'], radius: 16, name: 'Иван', phone: '+79020000001', consent: true, ...over });
+const ok = (over = {}) => ({ date: '2026-12-10', start: 12 * 60, services: ['change'], radius: 16, name: 'Иван', phone: '+79001112233', consent: true, ...over });
 
 test('свободное время: рабочие часы, «не раньше чем через 30 минут», длительность', () => {
   const store = memoryStore(); const cfg = B.getConfig(store);
@@ -19,12 +19,12 @@ test('свободное время: рабочие часы, «не раньш�
 test('запись: два поста, третья машина в то же время не помещается', () => {
   const store = memoryStore();
   B.createBooking(store, ok(), { nowMs: NOW });
-  B.createBooking(store, ok({ phone: '+79025444367' }), { nowMs: NOW });
-  assert.throws(() => B.createBooking(store, ok({ phone: '+79025444368' }), { nowMs: NOW }), e => e.code === 409);
+  B.createBooking(store, ok({ phone: '+79001112367' }), { nowMs: NOW });
+  assert.throws(() => B.createBooking(store, ok({ phone: '+79001112368' }), { nowMs: NOW }), e => e.code === 409);
   // Отмена освобождает пост
   const first = store.bookingsOn('2026-12-10')[0];
   B.setStatus(store, first.id, 'cancelled');
-  assert.ok(B.createBooking(store, ok({ phone: '+79025444368' }), { nowMs: NOW }));
+  assert.ok(B.createBooking(store, ok({ phone: '+79001112368' }), { nowMs: NOW }));
 });
 
 test('запись: цену и длительность считает сервер, а не клиент', () => {
@@ -32,7 +32,7 @@ test('запись: цену и длительность считает серв
   const b = B.createBooking(store, ok({ services: ['change', 'repair'], radius: 17, total: 1, dur: 5 }), { nowMs: NOW });
   assert.equal(b.total, 2900 + 700);
   assert.equal(b.dur, 90); // 40 + 30 = 70 → округление до шага 30 = 90
-  assert.equal(b.phone, '+79020000001');
+  assert.equal(b.phone, '+79001112233');
 });
 
 test('запись: проверка всех полей', () => {
