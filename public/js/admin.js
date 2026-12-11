@@ -301,6 +301,7 @@
     if (!$('eFrom').value) { $('eFrom').value = addDays(today, -30); $('eTo').value = today; }
     updateExport();
     $('pwForm').hidden = !!c.demo;
+    if (c.demo) $('bizOk').textContent = 'В демо-версии настройки только для просмотра';
   }
   function renderHours(hours, step) {
     $('sHours').innerHTML = '<span class="mute small">День</span><span class="mute small">Открытие</span><span class="mute small">Закрытие</span><span class="mute small"></span>' +

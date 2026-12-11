@@ -16,6 +16,17 @@ test('свободное время: рабочие часы, «не раньш�
   assert.deepEqual(B.freeStarts(store, cfg, '2026-12-09', 60, { nowMs: NOW }), []); // вчера
 });
 
+test('онлайн: один номер не может занять одно время дважды и больше 3 записей', () => {
+  const store = memoryStore();
+  B.createBooking(store, ok(), { nowMs: NOW });
+  assert.throws(() => B.createBooking(store, ok({ start: 12 * 60 + 30 }), { nowMs: NOW }), /уже есть запись/);
+  B.createBooking(store, ok({ start: 14 * 60 }), { nowMs: NOW });
+  B.createBooking(store, ok({ start: 16 * 60 }), { nowMs: NOW });
+  assert.throws(() => B.createBooking(store, ok({ start: 18 * 60 }), { nowMs: NOW }), e => e.field === 'phone');
+  // администратор может записать сколько нужно (например, две машины одного клиента)
+  assert.ok(B.createBooking(store, ok({ start: 12 * 60 }), { source: 'phone', nowMs: NOW }));
+});
+
 test('запись: два поста, третья машина в то же время не помещается', () => {
   const store = memoryStore();
   B.createBooking(store, ok(), { nowMs: NOW });

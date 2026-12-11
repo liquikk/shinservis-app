@@ -188,6 +188,14 @@ function createBooking(store, input, { source = 'online', tgChatId = null, nowMs
   const { items, dur, total } = buildItems(cfg, input.services, Number(input.radius));
 
   return store.tx(() => {
+    if (online) {
+      // Защита от дублей и спама: одна машина — одна запись на время, не больше 3 будущих записей на номер
+      const today = nowLocal(cfg, nowMs).date;
+      const mine = store.bookingsByPhone(phone.value).filter(b => b.status === 'new' && b.date >= today);
+      if (mine.some(b => b.date === input.date && start < b.start + b.dur && b.start < start + dur))
+        fail('На этот номер уже есть запись в это время', 'start', 409);
+      if (mine.length >= 3) fail('На этот номер уже 3 записи. Чтобы записать ещё, позвоните нам', 'phone');
+    }
     const free = freeStarts(store, cfg, input.date, dur, { online, nowMs });
     if (!free.includes(start)) fail('Это время уже заняли или оно недоступно — выберите другое', 'start', 409);
     return store.insertBooking({

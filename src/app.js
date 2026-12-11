@@ -42,7 +42,7 @@ function createApp(opts = {}) {
   const publicUrl = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || ''; // Render подставляет адрес сам
   const secureCookie = /^https:/.test(publicUrl);
 
-  const bookingLimit = rateLimiter(6, 10 * 60000);   // новых записей с одного IP за 10 минут
+  const bookingLimit = rateLimiter(10, 10 * 60000);  // попыток записи с одного IP за 10 минут
   const cancelLimit = rateLimiter(20, 10 * 60000);
   const loginLimit = rateLimiter(5, 15 * 60000);
   const ipOf = req => env.TRUST_PROXY === '1'
@@ -186,20 +186,24 @@ function createApp(opts = {}) {
     const c = B.getConfig(store, { allServices: true });
     return { ...c, telegram: bot ? { username: bot.username, online: bot.online, admins: store.tgAdmins().length, queued: store.outboxSize() } : null, demo: isDemo };
   }, { admin: true });
+  const demoReadOnly = () => { if (isDemo) throw new HttpError(403, 'В демо-версии настройки только для просмотра'); };
   on('PUT', '/api/admin/settings', ({ body }) => {
+    demoReadOnly();
     const s = B.validateSettings(body);
     store.tx(() => { store.setSetting('business', s.business); store.setSetting('schedule', s.schedule); store.setSetting('radii', s.radii); });
     return s;
   }, { admin: true });
   on('PUT', '/api/admin/services/:id', ({ params, body }) => {
+    demoReadOnly();
     const s = B.validateService({ ...body, id: params.id }, store.getSetting('radii'));
     store.saveService(s); return s;
   }, { admin: true });
   on('POST', '/api/admin/services', ({ body }) => {
+    demoReadOnly();
     const s = B.validateService({ ...body, id: null, sort: store.listServices({ all: true }).length }, store.getSetting('radii'));
     store.saveService(s); return [201, s];
   }, { admin: true });
-  on('DELETE', '/api/admin/services/:id', ({ params }) => { store.deleteService(params.id); return { ok: true }; }, { admin: true });
+  on('DELETE', '/api/admin/services/:id', ({ params }) => { demoReadOnly(); store.deleteService(params.id); return { ok: true }; }, { admin: true });
 
   on('POST', '/api/admin/password', ({ body }) => {
     if (isDemo) throw new HttpError(403, 'В демо-версии пароль не меняется');

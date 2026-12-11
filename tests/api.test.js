@@ -57,7 +57,7 @@ test('онлайн-запись: проверки, занятое время, «
 
 test('ограничение частоты записей с одного адреса', async () => {
   let last;
-  for (let i = 0; i < 6; i++) last = await req('POST', '/api/bookings', { date: '2026-01-01', start: 0, services: ['change'], radius: 16, name: 'Тест', phone: '+79001112233', consent: true });
+  for (let i = 0; i < 10; i++) last = await req('POST', '/api/bookings', { date: '2026-01-01', start: 0, services: ['change'], radius: 16, name: 'Тест', phone: '+79001112233', consent: true });
   assert.equal(last.status, 429);
 });
 
@@ -121,4 +121,22 @@ test('статика и защита от выхода за папку public', 
   assert.equal((await fetch(base + '/%2e%2e/server.js')).status, 404);
   assert.equal((await fetch(base + '/..%2fsrc%2fapp.js')).status, 404);
   assert.equal((await req('GET', '/api/nope')).status, 404);
+});
+
+test('демо: настройки только для просмотра, пароль не меняется', async () => {
+  const demo = createApp({ log: silent, jobs: false, env: { DATA_DIR: tmpDir(), DEMO: '1', BOT_TOKEN: '' } });
+  const url = 'http://127.0.0.1:' + await demo.start(0, '127.0.0.1');
+  try {
+    const login = await fetch(url + '/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'demo1234' }) });
+    const c = login.headers.get('set-cookie').split(';')[0];
+    const h = { 'Content-Type': 'application/json', Cookie: c };
+    const st = await (await fetch(url + '/api/admin/settings', { headers: h })).json();
+    assert.ok(st.demo);
+    assert.equal((await fetch(url + '/api/admin/settings', { method: 'PUT', headers: h, body: JSON.stringify(st) })).status, 403);
+    assert.equal((await fetch(url + '/api/admin/services', { method: 'POST', headers: h, body: JSON.stringify({ title: 'Тест', duration: 10, prices: { 16: 1 } }) })).status, 403);
+    assert.equal((await fetch(url + '/api/admin/password', { method: 'POST', headers: h, body: JSON.stringify({ current: 'demo1234', next: 'newpass123' }) })).status, 403);
+    const today = (await (await fetch(url + '/api/config')).json()).today;
+    const day = await (await fetch(url + '/api/admin/week?from=' + today, { headers: h })).json();
+    assert.ok(day.days.some(d => d.bookings.length > 0), 'в демо есть записи');
+  } finally { await demo.stop(); }
 });
