@@ -1,3 +1,8 @@
 node_modules/
 data/
 .env
+config/seed.local.json
+public/img/*.jpg
+public/img/*.jpeg
+public/img/*.png
+public/img/*.webp

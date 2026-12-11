@@ -1,0 +1,124 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { createApp } = require('../src/app');
+const { tmpDir, silent } = require('./helpers');
+
+let app, base, cookie = '';
+const req = async (method, url, body, headers = {}) => {
+  const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie, ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await r.text(); let data; try { data = JSON.parse(text); } catch { data = text; }
+  return { status: r.status, data, headers: r.headers };
+};
+
+test.before(async () => {
+  app = createApp({ log: silent, jobs: false, env: { DATA_DIR: tmpDir(), SEED_FILE: path.join(__dirname, '../config/seed.example.json'), ADMIN_KEY: 'test-pass-1', BOT_TOKEN: '', PUBLIC_URL: '' } });
+  base = 'http://127.0.0.1:' + await app.start(0, '127.0.0.1');
+});
+test.after(() => app.stop());
+
+async function firstSlot(services = 'change') {
+  const c = (await req('GET', '/api/config')).data;
+  for (const d of c.days.filter(x => x.open)) {
+    const s = (await req('GET', `/api/slots?date=${d.date}&services=${services}&radius=16`)).data;
+    if (s.starts.length) return { date: d.date, start: s.starts[0], next: s.starts[1] };
+  }
+}
+
+test('публичные настройки без секретов', async () => {
+  const r = await req('GET', '/api/config');
+  assert.equal(r.status, 200);
+  assert.equal(r.data.business.name, 'Шинный двор');
+  assert.equal(r.data.days.length, 7);
+  assert.ok(!JSON.stringify(r.data).includes('salt'));
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(r.headers.get('content-security-policy'), /frame-ancestors/);
+});
+
+test('онлайн-запись: проверки, занятое время, «мои записи», отмена', async () => {
+  const s = await firstSlot();
+  const body = { date: s.date, start: s.start, services: ['change'], radius: 16, name: 'Иван', phone: '8 902 000-00-01', consent: true };
+  assert.equal((await req('POST', '/api/bookings', { ...body, phone: '12345678' })).data.field, 'phone');
+  assert.equal((await req('POST', '/api/bookings', { ...body, consent: false })).data.field, 'consent');
+  assert.equal((await req('POST', '/api/bookings', { ...body, website: 'spam' })).status, 400); // ловушка для ботов
+  const r = await req('POST', '/api/bookings', body);
+  assert.equal(r.status, 201);
+  assert.equal(r.data.total, 2500);
+  assert.ok(r.data.token && r.data.tgCode);
+  assert.equal(r.data.phone, undefined); // телефон обратно не отдаём
+  // Второй пост — ещё одна запись, третья не помещается
+  assert.equal((await req('POST', '/api/bookings', { ...body, phone: '+79025444367' })).status, 201);
+  assert.equal((await req('POST', '/api/bookings', { ...body, phone: '+79025444368' })).status, 409);
+  const my = await req('POST', '/api/my', { list: [{ id: r.data.id, token: r.data.token }, { id: r.data.id, token: 'x' }] });
+  assert.equal(my.data[0].id, r.data.id); assert.equal(my.data[1], null);
+  assert.equal((await req('DELETE', `/api/bookings/${r.data.id}?token=wrong`)).status, 404);
+  assert.equal((await req('DELETE', `/api/bookings/${r.data.id}?token=${r.data.token}`)).data.status, 'cancelled');
+});
+
+test('ограничение частоты записей с одного адреса', async () => {
+  let last;
+  for (let i = 0; i < 6; i++) last = await req('POST', '/api/bookings', { date: '2026-01-01', start: 0, services: ['change'], radius: 16, name: 'Тест', phone: '+79020000001', consent: true });
+  assert.equal(last.status, 429);
+});
+
+test('админка закрыта без входа, вход с паролем, лимит попыток', async () => {
+  assert.equal((await req('GET', '/api/admin/me')).status, 401);
+  assert.equal((await req('GET', '/api/admin/day?date=2026-12-10')).status, 401);
+  assert.equal((await req('POST', '/api/admin/login', { password: 'wrong' })).status, 401);
+  // Не-JSON запрос отклоняется (защита от отправки формы с чужого сайта)
+  assert.equal((await fetch(base + '/api/admin/login', { method: 'POST', body: 'password=test-pass-1', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })).status, 415);
+  const r = await req('POST', '/api/admin/login', { password: 'test-pass-1' });
+  assert.equal(r.status, 200);
+  const set = r.headers.get('set-cookie');
+  assert.match(set, /HttpOnly/); assert.match(set, /SameSite=Strict/);
+  cookie = set.split(';')[0];
+  assert.equal((await req('GET', '/api/admin/me')).status, 200);
+});
+
+test('админка: запись по телефону, перенос, статусы, поиск, блокировка, CSV', async () => {
+  const s = await firstSlot('repair');
+  const add = await req('POST', '/api/admin/bookings', { date: s.date, start: s.start, services: ['repair'], radius: 15, name: 'Ольга', phone: '+7 (914) 000-11-22' });
+  assert.equal(add.status, 201); assert.equal(add.data.source, 'phone'); assert.equal(add.data.token, undefined);
+  const id = add.data.id;
+  const moved = await req('PATCH', '/api/admin/bookings/' + id, { start: s.next });
+  assert.equal(moved.data.start, s.next);
+  assert.equal((await req('PATCH', '/api/admin/bookings/' + id, { phone: '123' })).data.field, 'phone');
+  assert.equal((await req('POST', `/api/admin/bookings/${id}/status`, { status: 'arrived' })).data.status, 'arrived');
+  const day = await req('GET', '/api/admin/day?date=' + s.date);
+  const b = day.data.bookings.find(x => x.id === id);
+  assert.equal(b.client.arrived, 1);
+  assert.equal((await req('GET', '/api/admin/search?q=000-11')).data[0].id, id);
+  assert.equal((await req('GET', '/api/admin/search?q=89140001122')).data[0].id, id);
+  const blk = await req('POST', '/api/admin/blocks', { date: s.date, start: 0, end: 60, posts: 1, reason: 'Тест' });
+  assert.equal(blk.status, 201);
+  assert.equal((await req('DELETE', '/api/admin/blocks/' + blk.data.id)).status, 200);
+  const csv = await req('GET', `/api/admin/export.csv?from=${s.date}&to=${s.date}`);
+  assert.match(csv.data, /Ольга/);
+  const week = await req('GET', '/api/admin/week?from=' + s.date);
+  assert.equal(week.data.days.length, 7);
+});
+
+test('админка: настройки, услуги, пароль', async () => {
+  const st = (await req('GET', '/api/admin/settings')).data;
+  const bad = await req('PUT', '/api/admin/settings', { business: { ...st.business, phone: '555' }, schedule: st.schedule, radii: st.radii });
+  assert.equal(bad.status, 400);
+  const good = await req('PUT', '/api/admin/settings', { business: { ...st.business, name: 'Шинный двор Плюс' }, schedule: st.schedule, radii: st.radii });
+  assert.equal(good.status, 200);
+  assert.equal((await req('GET', '/api/config')).data.business.name, 'Шинный двор Плюс');
+  const svc = await req('POST', '/api/admin/services', { title: 'Подкачка колёс', duration: 10, prices: { 16: 100 } });
+  assert.equal(svc.status, 201);
+  assert.ok((await req('GET', '/api/config')).data.services.some(x => x.title === 'Подкачка колёс'));
+  assert.equal((await req('POST', '/api/admin/password', { current: 'wrong', next: 'newpass123' })).status, 400);
+  assert.equal((await req('POST', '/api/admin/password', { current: 'test-pass-1', next: 'short' })).status, 400);
+  assert.equal((await req('POST', '/api/admin/password', { current: 'test-pass-1', next: 'newpass123' })).status, 200);
+  assert.equal((await req('GET', '/api/admin/me')).status, 401); // все сессии сброшены
+});
+
+test('статика и защита от выхода за папку public', async () => {
+  assert.equal((await fetch(base + '/')).status, 200);
+  assert.equal((await fetch(base + '/admin')).status, 200);
+  assert.equal((await fetch(base + '/privacy')).status, 200);
+  assert.equal((await fetch(base + '/%2e%2e/server.js')).status, 404);
+  assert.equal((await fetch(base + '/..%2fsrc%2fapp.js')).status, 404);
+  assert.equal((await req('GET', '/api/nope')).status, 404);
+});

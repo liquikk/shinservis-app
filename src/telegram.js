@@ -1,0 +1,281 @@
+// Telegram-бот: уведомления администраторам, подтверждения, напоминания и отзывы клиентов.
+// Сообщения не отправляются напрямую, а кладутся в очередь (таблица outbox):
+// если Telegram недоступен, они уйдут, когда связь вернётся.
+
+const crypto = require('node:crypto');
+const V = require('../public/js/validate.js');
+const B = require('./booking');
+const tz = require('./tz');
+
+const REMIND_BEFORE_MIN = 120;
+const MON = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const niceDate = date => { const [, m, d] = date.split('-').map(Number); return d + ' ' + MON[m - 1]; };
+const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const rub = n => n.toLocaleString('ru-RU') + ' ₽';
+
+// Проверка данных, которые Telegram передаёт в мини-приложение (initData).
+// Подпись делается токеном бота — подделать пользователя без токена нельзя.
+function verifyInitData(initData, botToken, maxAgeSec = 24 * 3600) {
+  if (!initData || !botToken) return null;
+  const params = new URLSearchParams(initData);
+  const hash = params.get('hash');
+  if (!hash || !/^[a-f0-9]{64}$/.test(hash)) return null;
+  params.delete('hash');
+  const check = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('\n');
+  const secret = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const expected = crypto.createHmac('sha256', secret).update(check).digest('hex');
+  if (!crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(expected, 'hex'))) return null;
+  const authDate = Number(params.get('auth_date'));
+  if (!authDate || Date.now() / 1000 - authDate > maxAgeSec) return null;
+  try { const user = JSON.parse(params.get('user')); return user && Number.isInteger(user.id) ? user : null; } catch { return null; }
+}
+
+function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', publicUrl = '', log = console }) {
+  const API = apiBase.replace(/\/$/, '') + '/bot' + token + '/';
+  const cfg = () => B.getConfig(store);
+  const webAppUrl = /^https:\/\//.test(publicUrl) ? publicUrl.replace(/\/$/, '') + '/' : null;
+  const adminLimiter = require('./auth').rateLimiter(5, 15 * 60000);
+  let username = null, running = false, online = false;
+  const timers = [];
+
+  async function call(method, params = {}) {
+    try {
+      const r = await fetch(API + method, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params), signal: AbortSignal.timeout(method === 'getUpdates' ? 40000 : 15000)
+      });
+      const data = await r.json();
+      online = true;
+      return data;
+    } catch (e) {
+      online = false;
+      return { ok: false, network: true, description: e.message };
+    }
+  }
+
+  // ---------- Очередь ----------
+  const send = (chatId, text, extra = {}) =>
+    store.enqueue(chatId, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...extra });
+
+  let flushing = null;
+  function flush() {
+    if (flushing) return flushing; // уже отправляем — ждём ту же отправку
+    flushing = (async () => {
+      store.dropOldMessages(Date.now() - 24 * 3600e3); // сутки не получилось — уже неактуально
+      for (const m of store.dueMessages(Date.now())) {
+        if (!running && !api._testing) break;
+        const r = await call(m.method, m.payload);
+        if (r.ok) { store.messageDone(m.id); continue; }
+        if (r.network || r.error_code >= 500) { store.messageRetry(m.id, Date.now() + Math.min(600e3, 10e3 * 2 ** m.attempts)); break; }
+        if (r.error_code === 429) { store.messageRetry(m.id, Date.now() + (r.parameters?.retry_after || 5) * 1000); break; }
+        // 400/403: чат удалён, бот заблокирован и т. п. — повторять бессмысленно
+        log.warn(`Telegram: сообщение в чат ${m.chat_id} не доставлено: ${r.description}`);
+        store.messageDone(m.id);
+      }
+    })().catch(e => log.error('Telegram: ошибка отправки', e)).finally(() => { flushing = null; });
+    return flushing;
+  }
+
+  // ---------- Тексты ----------
+  const card = b =>
+    `<b>${niceDate(b.date)}, ${V.minToTime(b.start)}–${V.minToTime(b.start + b.dur)}</b>\n` +
+    `${esc(b.items.map(x => x.title).join(', '))} · R${b.radius} · ${rub(b.total)}`;
+  const who = b => `${esc(b.name)}, ${V.formatPhone(b.phone)}`;
+  const toAdmins = (text, extra) => { for (const id of store.tgAdmins()) send(id, text, extra); };
+  const SOURCE = { online: 'онлайн', telegram: 'через Telegram', phone: 'по телефону' };
+
+  const api = {
+    get username() { return username; },
+    get online() { return online; },
+    webAppUrl,
+
+    notifyNew(b) { toAdmins(`🆕 Новая запись ${SOURCE[b.source] || ''}\n\n${card(b)}\n${who(b)}`); },
+    notifyCancel(b) {
+      const by = b.cancelledBy === 'telegram' ? ' в Telegram' : b.cancelledBy === 'client' ? ' на сайте' : '';
+      toAdmins(`❌ Клиент отменил запись${by}\n\n${card(b)}\n${who(b)}`);
+    },
+    // Подтверждение клиенту сразу после записи через мини-приложение
+    confirmToClient(b) {
+      const c = cfg().business;
+      send(b.tgChatId, `Вы записаны в ${esc(c.name)} ✅\n\n${card(b)}\n📍 ${esc(c.address)}\n\nНапомню за ${REMIND_BEFORE_MIN / 60} часа до визита.`,
+        { reply_markup: { inline_keyboard: [[{ text: 'Отменить запись', callback_data: 'cancel:' + b.id }]] } });
+    },
+    // Администратор перенёс запись — предупреждаем клиента
+    notifyMoved(b) {
+      if (!b.tgChatId || !B.isActive(b)) return;
+      send(b.tgChatId, `🔁 Время вашей записи изменено\n\n${card(b)}\n\nЕсли не подходит, позвоните: ${V.formatPhone(cfg().business.phone)}`);
+    },
+
+    async start() {
+      running = true;
+      const me = await call('getMe');
+      if (me.ok) username = me.result.username;
+      else log.warn('Telegram: ' + (me.network ? 'нет связи (включён ли VPN?)' : me.description));
+      await setupMenu();
+      poll();
+      timers.push(setInterval(flush, 3000), setInterval(jobs, 60000));
+      jobs();
+      return me.ok;
+    },
+    async stop() { running = false; timers.forEach(clearInterval); if (flushing) await flushing; },
+    // Для тестов
+    _handle: update => handle(update), _jobs: () => jobs(), _flush: () => flush(), _testing: false
+  };
+
+  async function setupMenu() {
+    await call('setMyCommands', { commands: [{ command: 'start', description: 'Записаться и мои записи' }] });
+    if (webAppUrl) await call('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Записаться', web_app: { url: webAppUrl } } });
+  }
+
+  // ---------- Входящие ----------
+  async function poll() {
+    while (running) {
+      const r = await call('getUpdates', { offset: store.kvGet('tg_offset', 0), timeout: 30, allowed_updates: ['message', 'callback_query'] });
+      if (!r.ok) {
+        if (r.error_code === 401) { log.error('Telegram: неверный BOT_TOKEN — бот остановлен'); running = false; return; }
+        await new Promise(res => setTimeout(res, 10000));
+        continue;
+      }
+      if (!username) { const me = await call('getMe'); if (me.ok) { username = me.result.username; log.info('Telegram: связь есть, бот @' + username); await setupMenu(); } }
+      for (const u of r.result) {
+        store.kvSet('tg_offset', u.update_id + 1);
+        try { await handle(u); } catch (e) { log.error('Telegram: ошибка обработки', e); }
+      }
+    }
+  }
+
+  async function handle(u) {
+    if (u.message) return onMessage(u.message);
+    if (u.callback_query) return onCallback(u.callback_query);
+  }
+
+  const bookButton = () => webAppUrl ? { reply_markup: { inline_keyboard: [[{ text: '📅 Записаться', web_app: { url: webAppUrl } }]] } } : {};
+
+  function onMessage(msg) {
+    if (msg.chat.type !== 'private') return; // в группах не работаем
+    const chat = msg.chat.id;
+    const text = String(msg.text || '').trim();
+    const c = cfg().business;
+
+    // Клиент пришёл по кнопке «Напомнить в Telegram» со страницы записи
+    const start = text.match(/^\/start\s+([a-f0-9]{16})$/);
+    if (start) {
+      const b = store.getBookingByTgCode(start[1]);
+      if (!b || !B.isActive(b) || b.status !== 'new') return send(chat, 'Запись не найдена или уже неактуальна. Записаться заново можно по кнопке ниже.', bookButton());
+      if (b.tgChatId && b.tgChatId !== chat) return send(chat, 'Эта запись уже привязана к другому Telegram.');
+      const linked = store.updateBooking(b.id, { tgChatId: chat });
+      return api.confirmToClient(linked);
+    }
+    if (text === '/start' || text === '/help') {
+      return send(chat, `Здравствуйте! Это бот ${esc(c.name)} 🛞\n\n` +
+        (webAppUrl ? 'Записаться можно прямо здесь — кнопка ниже.' : 'Записаться можно на сайте, а я пришлю напоминание.') +
+        `\n📍 ${esc(c.address)}\n☎️ ${V.formatPhone(c.phone)}`, bookButton());
+    }
+
+    // Подключение администратора: /admin пароль
+    const adm = text.match(/^\/admin\s+(.+)$/);
+    if (adm) {
+      if (!adminLimiter.hit('chat:' + chat).ok) return send(chat, 'Слишком много попыток. Попробуйте через 15 минут.');
+      if (!auth.check(adm[1])) return send(chat, 'Неверный пароль.');
+      store.addTgAdmin(chat);
+      return send(chat, 'Готово! Сюда будут приходить новые записи, отмены и отзывы.\n\n/today — записи на сегодня\n/tomorrow — на завтра\n/stop — отключить уведомления\n\nСообщение с паролем лучше удалить из чата.');
+    }
+    const isAdmin = store.tgAdmins().includes(chat);
+    if (text === '/stop' && isAdmin) { store.removeTgAdmin(chat); return send(chat, 'Уведомления отключены.'); }
+    if ((text === '/today' || text === '/tomorrow') && isAdmin) {
+      const conf = cfg();
+      const date = tz.addDays(B.nowLocal(conf).date, text === '/tomorrow' ? 1 : 0);
+      const list = store.bookingsOn(date).filter(B.isActive);
+      if (!list.length) return send(chat, `На ${niceDate(date)} записей нет.`);
+      const sum = list.reduce((a, b) => a + b.total, 0);
+      return send(chat, `📋 ${niceDate(date)}: ${list.length} зап., ${rub(sum)}\n\n` + list.map(b =>
+        `<b>${V.minToTime(b.start)}</b> ${who(b)}${b.status === 'arrived' ? ' ✅' : b.confirmed ? ' 👍' : ''}\n${esc(b.items.map(x => x.title).join(', '))} · R${b.radius}`).join('\n\n'));
+    }
+
+    // Клиент пишет, что не понравилось, после низкой оценки
+    const fb = text && !text.startsWith('/') ? store.awaitingFeedback(chat) : null;
+    if (fb) {
+      const feedback = V.cleanText(text, 1000);
+      store.updateBooking(fb.id, { feedback, reviewState: 'done' });
+      toAdmins(`💬 Отзыв клиента (${fb.rating}★)\n\n${card(fb)}\n${who(fb)}\n\n«${esc(feedback)}»`);
+      return send(chat, 'Спасибо, передали руководителю. Постараемся исправиться!');
+    }
+    return send(chat, `Я присылаю подтверждения и напоминания о записи в ${esc(c.name)}.\n☎️ ${V.formatPhone(c.phone)}`, bookButton());
+  }
+
+  async function onCallback(q) {
+    const answer = text => call('answerCallbackQuery', { callback_query_id: q.id, text });
+    const clearButtons = () => call('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } });
+    const [action, id, arg] = String(q.data || '').split(':');
+    const b = id && store.getBooking(id);
+    // Нажать кнопку можно только в своём чате
+    if (!b || b.tgChatId !== q.message.chat.id) return answer('Запись не найдена');
+    const chat = q.message.chat.id;
+
+    if (action === 'cancel') {
+      try {
+        const { booking, changed } = B.cancelByClient(store, b.id, b.token, { by: 'telegram' });
+        await clearButtons();
+        if (changed) {
+          api.notifyCancel(booking);
+          send(chat, `Запись на ${niceDate(b.date)}, ${V.minToTime(b.start)} отменена. Будем рады видеть вас в другой раз!`, bookButton());
+        }
+        return answer(changed ? 'Запись отменена' : 'Запись уже отменена');
+      } catch (e) { return answer(e.message); }
+    }
+    if (action === 'ok') {
+      if (b.status === 'new') store.updateBooking(b.id, { confirmed: true });
+      await clearButtons();
+      return answer('Ждём вас!');
+    }
+    if (action === 'rate') {
+      const n = Number(arg);
+      if (!V.isInt(n, 1, 5) || b.reviewState !== 'asked') return answer('Спасибо!');
+      await clearButtons();
+      const links = cfg().business.reviewLinks || {};
+      if (n >= 4) {
+        store.updateBooking(b.id, { rating: n, reviewState: 'done' });
+        const buttons = [links.yandex && { text: 'Отзыв на Яндекс Картах', url: links.yandex }, links.gis && { text: 'Отзыв в 2ГИС', url: links.gis }].filter(Boolean);
+        send(chat, 'Спасибо за оценку! 🙌' + (buttons.length ? '\nЕсли не сложно, оставьте пару слов на картах — это очень помогает нам.' : ''),
+          buttons.length ? { reply_markup: { inline_keyboard: buttons.map(x => [x]) } } : {});
+        toAdmins(`⭐ Оценка ${n}/5\n${card(b)}\n${who(b)}`);
+      } else {
+        store.updateBooking(b.id, { rating: n, reviewState: 'awaiting_text' });
+        send(chat, 'Жаль, что не всё понравилось. Напишите в ответ, что пошло не так, — сообщение получит руководитель.');
+        toAdmins(`⚠️ Низкая оценка ${n}/5\n${card(b)}\n${who(b)}\nЖдём комментарий клиента.`);
+      }
+      return answer('Спасибо!');
+    }
+    return answer('');
+  }
+
+  // ---------- Задачи по расписанию ----------
+  function jobs() {
+    const conf = cfg();
+    const now = B.nowLocal(conf);
+    const nowMs = Date.now();
+    // Напоминания за 2 часа
+    for (const b of store.bookingsWithTelegram(now.date, tz.addDays(now.date, 1))) {
+      if (b.reminded || b.status !== 'new') continue;
+      const left = (tz.toEpoch(b.date, b.start, conf.schedule.timezone) - nowMs) / 60000;
+      if (left <= 0 || left > REMIND_BEFORE_MIN) continue;
+      store.updateBooking(b.id, { reminded: true });
+      if (left < 20) continue; // записались только что — напоминать поздно
+      send(b.tgChatId,
+        `⏰ Напоминаем: ${b.date === now.date ? 'сегодня' : 'завтра'} в <b>${V.minToTime(b.start)}</b> вас ждут в ${esc(conf.business.name)}\n\n${card(b)}\n📍 ${esc(conf.business.address)}\n☎️ ${V.formatPhone(conf.business.phone)}`,
+        { reply_markup: { inline_keyboard: [[{ text: 'Приеду 👍', callback_data: 'ok:' + b.id }, { text: 'Отменить', callback_data: 'cancel:' + b.id }]] } });
+    }
+    // Просьба оценить визит
+    for (const b of store.reviewsDue(nowMs)) {
+      store.updateBooking(b.id, { reviewState: b.tgChatId ? 'asked' : 'skipped' });
+      if (!b.tgChatId) continue;
+      send(b.tgChatId, `Спасибо, что выбрали ${esc(conf.business.name)}! Как всё прошло?`,
+        { reply_markup: { inline_keyboard: [[1, 2, 3, 4, 5].map(n => ({ text: n + '★', callback_data: `rate:${b.id}:${n}` }))] } });
+    }
+    return flush();
+  }
+
+  return api;
+}
+
+module.exports = { createBot, verifyInitData };

@@ -1,0 +1,288 @@
+// Бизнес-логика записи: настройки, свободное время, создание и изменение записей.
+// Здесь нет HTTP и Telegram — только правила, поэтому их легко тестировать.
+
+const crypto = require('node:crypto');
+const V = require('../public/js/validate.js');
+const tz = require('./tz');
+
+const STATUSES = ['new', 'arrived', 'noshow', 'cancelled'];
+const isActive = b => b.status !== 'cancelled' && b.status !== 'noshow';
+
+class BookingError extends Error {
+  constructor(message, { field = null, code = 400 } = {}) { super(message); this.field = field; this.code = code; }
+}
+const fail = (msg, field, code) => { throw new BookingError(msg, { field, code }); };
+
+// ---------- Настройки ----------
+function getConfig(store, { allServices = false } = {}) {
+  return {
+    business: store.getSetting('business'),
+    schedule: store.getSetting('schedule'),
+    radii: store.getSetting('radii'),
+    services: store.listServices({ all: allServices })
+  };
+}
+
+function seedIfEmpty(store, seed) {
+  if (store.getSetting('business')) return false;
+  const s = validateSettings(seed);
+  store.tx(() => {
+    store.setSetting('business', s.business);
+    store.setSetting('schedule', s.schedule);
+    store.setSetting('radii', s.radii);
+    seed.services.forEach((svc, i) => store.saveService(validateService({ ...svc, sort: i, active: true }, s.radii)));
+  });
+  return true;
+}
+
+function validUrl(v) {
+  const s = V.cleanText(v, 300);
+  if (!s) return '';
+  try { const u = new URL(s); if (u.protocol === 'https:' || u.protocol === 'http:') return u.href; } catch {}
+  fail('Ссылка должна начинаться с https://', 'url');
+}
+
+// Проверяем настройки целиком: всё, что придёт из админки, должно быть корректным
+function validateSettings(input) {
+  const b = input.business || {};
+  const s = input.schedule || {};
+  const name = V.cleanText(b.name, 60);
+  if (name.length < 2) fail('Укажите название', 'name');
+  const phone = V.parsePhone(b.phone);
+  if (!phone.ok) fail('Телефон шиномонтажа: ' + phone.error.toLowerCase(), 'phone');
+  const address = V.cleanText(b.address, 120);
+  if (address.length < 5) fail('Укажите адрес', 'address');
+
+  const business = {
+    name, phone: phone.value, address,
+    tagline: V.cleanText(b.tagline, 120),
+    operator: V.cleanText(b.operator, 120),
+    mapUrl: validUrl(b.mapUrl),
+    reviewLinks: { yandex: validUrl(b.reviewLinks?.yandex), gis: validUrl(b.reviewLinks?.gis) }
+  };
+
+  let timezone = String(s.timezone || 'Asia/Irkutsk');
+  try { new Intl.DateTimeFormat('ru', { timeZone: timezone }); } catch { fail('Неизвестный часовой пояс', 'timezone'); }
+  const posts = Number(s.posts), slotStep = Number(s.slotStep), daysAhead = Number(s.daysAhead), minLeadMin = Number(s.minLeadMin);
+  if (!V.isInt(posts, 1, 20)) fail('Постов: от 1 до 20', 'posts');
+  if (![10, 15, 20, 30, 60].includes(slotStep)) fail('Шаг записи: 10, 15, 20, 30 или 60 минут', 'slotStep');
+  if (!V.isInt(daysAhead, 1, 60)) fail('Запись вперёд: от 1 до 60 дней', 'daysAhead');
+  if (!V.isInt(minLeadMin, 0, 24 * 60)) fail('Минимальное время до записи: от 0 до 1440 минут', 'minLeadMin');
+  if (!Array.isArray(s.hours) || s.hours.length !== 7) fail('Нужен график на 7 дней', 'hours');
+  const hours = s.hours.map((h, i) => {
+    if (h.off) return { open: '00:00', close: '24:00', off: true };
+    if (!V.isTime(h.open) || !V.isTime(h.close)) fail('Время в графике: ЧЧ:ММ', 'hours');
+    const o = V.timeToMin(h.open), c = V.timeToMin(h.close);
+    if (c <= o) fail('В графике время закрытия должно быть позже открытия (день ' + i + ')', 'hours');
+    if (o % slotStep || c % slotStep) fail('Время в графике должно быть кратно шагу записи (' + slotStep + ' мин)', 'hours');
+    return { open: h.open, close: h.close, off: false };
+  });
+
+  const radii = [...new Set((input.radii || []).map(Number))].filter(r => V.isInt(r, 10, 30)).sort((a, b) => a - b);
+  if (!radii.length) fail('Добавьте хотя бы один радиус', 'radii');
+
+  return { business, schedule: { timezone, posts, slotStep, daysAhead, minLeadMin, hours }, radii };
+}
+
+function validateService(input, radii) {
+  const id = String(input.id || '').trim() || crypto.randomBytes(4).toString('hex');
+  if (!/^[a-z0-9_-]{1,32}$/.test(id)) fail('Неверный код услуги', 'id');
+  const title = V.cleanText(input.title, 60);
+  if (title.length < 2) fail('Название услуги слишком короткое', 'title');
+  const duration = Number(input.duration);
+  if (!V.isInt(duration, 5, 480)) fail('Длительность: от 5 до 480 минут', 'duration');
+  const prices = {};
+  for (const r of radii) {
+    const v = input.prices?.[r];
+    if (v === '' || v == null) continue; // нет цены — услуга для этого радиуса недоступна
+    const n = Number(v);
+    if (!V.isInt(n, 0, 1000000)) fail(`Цена для R${r}: целое число рублей`, 'prices');
+    prices[r] = n;
+  }
+  if (!Object.keys(prices).length) fail('Укажите цену хотя бы для одного радиуса', 'prices');
+  return { id, title, note: V.cleanText(input.note, 120), duration, prices, sort: Number(input.sort) || 0, active: input.active !== false };
+}
+
+// ---------- Время ----------
+function nowLocal(cfg, nowMs = Date.now()) { return tz.localParts(nowMs, cfg.schedule.timezone); }
+
+function hoursOf(cfg, date) {
+  const h = cfg.schedule.hours[tz.dowOf(date)];
+  return h.off ? null : { open: V.timeToMin(h.open), close: V.timeToMin(h.close) };
+}
+
+// Список дней, доступных для онлайн-записи
+function bookableDays(cfg, nowMs = Date.now()) {
+  const today = nowLocal(cfg, nowMs).date;
+  return Array.from({ length: cfg.schedule.daysAhead }, (_, i) => {
+    const date = tz.addDays(today, i);
+    return { date, dow: tz.dowOf(date), open: !!hoursOf(cfg, date) };
+  });
+}
+
+// Сколько постов свободно в минуту m
+function freePostsAt(cfg, bookings, blocks, m, excludeId) {
+  let used = 0;
+  for (const b of bookings) if (b.id !== excludeId && isActive(b) && m >= b.start && m < b.start + b.dur) used++;
+  for (const x of blocks) if (m >= x.start && m < x.end) used += x.posts;
+  return cfg.schedule.posts - used;
+}
+function fits(cfg, bookings, blocks, start, dur, excludeId) {
+  if (start < 0 || start + dur > 24 * 60) return false;
+  for (let m = start; m < start + dur; m += cfg.schedule.slotStep) {
+    if (freePostsAt(cfg, bookings, blocks, m, excludeId) <= 0) return false;
+  }
+  return true;
+}
+
+// Свободные начала записи на день.
+// online: только рабочие часы, не раньше чем через minLeadMin, не дальше daysAhead.
+function freeStarts(store, cfg, date, dur, { online = true, excludeId = null, nowMs = Date.now() } = {}) {
+  if (!V.isDate(date)) return [];
+  const step = cfg.schedule.slotStep;
+  const bookings = store.bookingsOn(date);
+  const blocks = store.blocksOn(date);
+  let from = 0, to = 24 * 60;
+  if (online) {
+    if (!bookableDays(cfg, nowMs).some(d => d.date === date && d.open)) return [];
+    const h = hoursOf(cfg, date);
+    from = h.open; to = h.close;
+    const now = nowLocal(cfg, nowMs);
+    if (date === now.date) from = Math.max(from, Math.ceil((now.min + cfg.schedule.minLeadMin) / step) * step);
+  }
+  const out = [];
+  for (let m = from; m + dur <= to; m += step) if (fits(cfg, bookings, blocks, m, dur, excludeId)) out.push(m);
+  return out;
+}
+
+// ---------- Состав записи ----------
+function buildItems(cfg, serviceIds, radius) {
+  if (!Array.isArray(serviceIds) || !serviceIds.length) fail('Выберите хотя бы одну услугу', 'services');
+  if (!cfg.radii.includes(radius)) fail('Выберите радиус из списка', 'radius');
+  const ids = [...new Set(serviceIds.map(String))];
+  if (ids.length > 10) fail('Слишком много услуг', 'services');
+  const items = ids.map(id => {
+    const s = cfg.services.find(x => x.id === id);
+    if (!s) fail('Услуга не найдена — обновите страницу', 'services');
+    const price = s.prices[radius];
+    if (price == null) fail(`«${s.title}» для R${radius} не делаем — позвоните нам`, 'services');
+    return { id: s.id, title: s.title, price, duration: s.duration };
+  });
+  const step = cfg.schedule.slotStep;
+  const dur = Math.ceil(items.reduce((a, x) => a + x.duration, 0) / step) * step;
+  return { items: items.map(({ duration, ...x }) => x), dur, total: items.reduce((a, x) => a + x.price, 0) };
+}
+
+// ---------- Создание ----------
+function createBooking(store, input, { source = 'online', tgChatId = null, nowMs = Date.now() } = {}) {
+  const cfg = getConfig(store);
+  const online = source !== 'phone';
+  const name = V.parseName(input.name);
+  if (!name.ok) fail(name.error, 'name');
+  const phone = V.parsePhone(input.phone);
+  if (!phone.ok) fail(phone.error, 'phone');
+  if (online && input.consent !== true) fail('Нужно согласие на обработку персональных данных', 'consent');
+  if (!V.isDate(input.date)) fail('Неверная дата', 'date');
+  const start = Number(input.start);
+  if (!Number.isInteger(start) || start % cfg.schedule.slotStep) fail('Неверное время', 'start');
+  const { items, dur, total } = buildItems(cfg, input.services, Number(input.radius));
+
+  return store.tx(() => {
+    const free = freeStarts(store, cfg, input.date, dur, { online, nowMs });
+    if (!free.includes(start)) fail('Это время уже заняли или оно недоступно — выберите другое', 'start', 409);
+    return store.insertBooking({
+      id: crypto.randomUUID(), token: crypto.randomBytes(16).toString('hex'), tgCode: crypto.randomBytes(8).toString('hex'),
+      date: input.date, start, dur, items, radius: Number(input.radius), total,
+      name: name.value, phone: phone.value, source, tgChatId,
+      consentAt: online ? new Date(nowMs).toISOString() : null
+    });
+  });
+}
+
+// ---------- Изменения ----------
+function updateBooking(store, id, input) {
+  const b = store.getBooking(id);
+  if (!b) fail('Запись не найдена', null, 404);
+  if (b.status === 'cancelled') fail('Запись отменена — сначала верните её', null, 409);
+  const cfg = getConfig(store, { allServices: true });
+  const name = V.parseName(input.name ?? b.name); if (!name.ok) fail(name.error, 'name');
+  const phone = V.parsePhone(input.phone ?? b.phone); if (!phone.ok) fail(phone.error, 'phone');
+  const date = input.date ?? b.date; if (!V.isDate(date)) fail('Неверная дата', 'date');
+  const start = Number(input.start ?? b.start);
+  const radius = Number(input.radius ?? b.radius);
+  const serviceIds = input.services ?? b.items.map(x => x.id);
+  // Если состав и радиус не меняли — сохраняем старые цены
+  const same = radius === b.radius && JSON.stringify(serviceIds) === JSON.stringify(b.items.map(x => x.id));
+  const built = same ? { items: b.items, dur: b.dur, total: b.total } : buildItems(cfg, serviceIds, radius);
+  return store.tx(() => {
+    if (!freeStarts(store, cfg, date, built.dur, { online: false, excludeId: id }).includes(start))
+      fail('В это время нет свободного поста', 'start', 409);
+    const moved = date !== b.date || start !== b.start;
+    return store.updateBooking(id, { date, start, radius, name: name.value, phone: phone.value, ...built,
+      ...(moved ? { reminded: false, confirmed: false } : {}) });
+  });
+}
+
+function setStatus(store, id, status, { by = 'admin', nowMs = Date.now() } = {}) {
+  if (!STATUSES.includes(status)) fail('Неверный статус', 'status');
+  const b = store.getBooking(id);
+  if (!b) fail('Запись не найдена', null, 404);
+  if (b.status === status) return b;
+  return store.tx(() => {
+    // Вернуть отменённую или «не приехал» можно, только если время ещё свободно
+    if (!isActive(b) && (status === 'new' || status === 'arrived')) {
+      const cfg = getConfig(store);
+      const bookings = store.bookingsOn(b.date), blocks = store.blocksOn(b.date);
+      if (!fits(cfg, bookings, blocks, b.start, b.dur, b.id)) fail('Это время уже занято другой записью', 'status', 409);
+    }
+    const fields = { status, cancelledBy: status === 'cancelled' ? by : null };
+    if (status === 'arrived' && b.reviewDue == null) {
+      // Отзыв попросим через час после окончания услуги (по времени шиномонтажа)
+      const cfg = getConfig(store);
+      fields.reviewDue = Math.max(nowMs, tz.toEpoch(b.date, b.start + b.dur, cfg.schedule.timezone)) + 60 * 60000;
+    }
+    return store.updateBooking(id, fields);
+  });
+}
+
+function cancelByClient(store, id, token, { by = 'client', nowMs = Date.now() } = {}) {
+  const b = store.getBooking(id);
+  if (!b || !safeEqual(token, b.token)) fail('Запись не найдена', null, 404);
+  if (b.status === 'cancelled') return { booking: b, changed: false };
+  if (b.status !== 'new') fail('Эту запись уже нельзя отменить', null, 409);
+  const cfg = getConfig(store);
+  if (tz.toEpoch(b.date, b.start, cfg.schedule.timezone) < nowMs) fail('Время записи уже прошло', null, 409);
+  return { booking: store.updateBooking(id, { status: 'cancelled', cancelledBy: by }), changed: true };
+}
+
+// ---------- Блокировки ----------
+function addBlock(store, input) {
+  const cfg = getConfig(store);
+  if (!V.isDate(input.date)) fail('Неверная дата', 'date');
+  const start = Number(input.start), end = Number(input.end), posts = Number(input.posts ?? cfg.schedule.posts);
+  const step = cfg.schedule.slotStep;
+  if (!V.isInt(start, 0, 1440) || !V.isInt(end, 0, 1440) || end <= start || start % step || end % step) fail('Неверный интервал', 'start');
+  if (!V.isInt(posts, 1, cfg.schedule.posts)) fail('Неверное число постов', 'posts');
+  return store.addBlock({ date: input.date, start, end, posts, reason: V.cleanText(input.reason, 80) });
+}
+
+// ---------- Представления ----------
+// Что видит клиент о своей записи: без токена и чужих данных
+const clientView = b => ({ id: b.id, date: b.date, start: b.start, dur: b.dur, items: b.items, radius: b.radius,
+  total: b.total, status: b.status, confirmed: b.confirmed, telegram: !!b.tgChatId });
+
+const adminView = (b, store) => {
+  const { token, tgCode, ...rest } = b;
+  return { ...rest, telegram: !!b.tgChatId, client: store ? store.clientStats(b.phone) : undefined };
+};
+
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+module.exports = {
+  BookingError, STATUSES, isActive, getConfig, seedIfEmpty, validateSettings, validateService,
+  bookableDays, freeStarts, fits, hoursOf, nowLocal, buildItems,
+  createBooking, updateBooking, setStatus, cancelByClient, addBlock, clientView, adminView, safeEqual
+};

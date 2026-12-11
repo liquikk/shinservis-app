@@ -1,12 +1,16 @@
 {
   "name": "shinomontazh-zapis",
-  "version": "0.1.0",
-  "description": "Онлайн-запись на шиномонтаж: страница для клиентов, расписание для администратора и сервер",
+  "version": "1.0.0",
+  "description": "Онлайн-запись на шиномонтаж: страница записи, Telegram-бот и мини-приложение, расписание для администратора",
   "main": "server.js",
+  "private": true,
   "scripts": {
-    "start": "node server.js"
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "demo": "node --disable-warning=ExperimentalWarning server.js --demo",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1"
   },
   "engines": {
-    "node": ">=18"
-  }
+    "node": ">=22.13"
+  },
+  "license": "MIT"
 }
