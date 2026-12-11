@@ -124,6 +124,7 @@ function createStore(db) {
     bookingsBetween(from, to) {
       return q('SELECT * FROM bookings WHERE date >= ? AND date <= ? ORDER BY date, start').all(from, to).map(rowToBooking);
     },
+    bookingsByChat(chatId, fromDate) { return q('SELECT * FROM bookings WHERE tg_chat_id = ? AND date >= ? ORDER BY date, start LIMIT 20').all(chatId, fromDate).map(rowToBooking); },
     bookingsByPhone(phone) { return q('SELECT * FROM bookings WHERE phone = ? ORDER BY date DESC, start DESC LIMIT 50').all(phone).map(rowToBooking); },
     searchBookings(text) {
       const like = '%' + text.replace(/[%_]/g, '') + '%';

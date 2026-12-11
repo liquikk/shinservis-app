@@ -25,7 +25,8 @@ function createApp(opts = {}) {
   const log = opts.log || console;
   const isDemo = env.DEMO === '1';
   const dataDir = env.DATA_DIR || path.join(ROOT, 'data');
-  const db = openDb(opts.dbFile || path.join(dataDir, 'shinomontazh.db'));
+  // У демо своя база: демо-данные никогда не попадут в рабочую
+  const db = openDb(opts.dbFile || path.join(dataDir, isDemo ? 'demo.db' : 'shinomontazh.db'));
   const store = createStore(db);
 
   // Начальные настройки: свой файл (config/seed.local.json) или вымышленный шиномонтаж
@@ -33,6 +34,10 @@ function createApp(opts = {}) {
     .filter(Boolean).find(f => fs.existsSync(f));
   const seed = JSON.parse(fs.readFileSync(seedFile, 'utf8'));
   if (B.seedIfEmpty(store, seed)) log.info('База создана, настройки взяты из ' + path.relative(ROOT, seedFile));
+  // База, созданная прошлой версией в демо-режиме, — подскажем, как начать заново
+  const example = JSON.parse(fs.readFileSync(path.join(ROOT, 'config/seed.example.json'), 'utf8'));
+  if (!isDemo && !env.SEED_FILE && seedFile.endsWith('seed.local.json') && store.getSetting('business').name === example.business.name)
+    log.warn('В базе данные демо-шиномонтажа «' + example.business.name + '». Остановите сервер, удалите папку data и запустите снова — подхватятся ваши настройки из config/seed.local.json');
 
   const auth = createAuth(store, { initialPassword: isDemo ? demo.PASSWORD : env.ADMIN_KEY });
   if (auth.generatedPassword) log.warn(`Пароль администратора: ${auth.generatedPassword} — смените его в настройках`);
@@ -114,7 +119,9 @@ function createApp(opts = {}) {
     if (!auth.check(body.password)) throw new HttpError(401, 'Неверный пароль');
     loginLimit.reset('login:' + ip);
     const s = auth.createSession();
-    res.setHeader('Set-Cookie', `sid=${s.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${s.maxAge}${secureCookie ? '; Secure' : ''}`);
+    // Secure — если сайт открыт по HTTPS (в том числе через туннель или прокси хостинга)
+    const https = secureCookie || req.headers['x-forwarded-proto'] === 'https';
+    res.setHeader('Set-Cookie', `sid=${s.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${s.maxAge}${https ? '; Secure' : ''}`);
     return { ok: true };
   });
   on('POST', '/api/admin/logout', ({ req, res }) => {

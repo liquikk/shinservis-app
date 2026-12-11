@@ -140,3 +140,19 @@ test('демо: настройки только для просмотра, па�
     assert.ok(day.days.some(d => d.bookings.length > 0), 'в демо есть записи');
   } finally { await demo.stop(); }
 });
+
+test('демо и рабочий режим хранят данные в разных базах', async () => {
+  const fs = require('node:fs');
+  const dir = tmpDir();
+  const demo = createApp({ log: silent, jobs: false, env: { DATA_DIR: dir, DEMO: '1', BOT_TOKEN: '' } });
+  await demo.start(0, '127.0.0.1'); await demo.stop();
+  const real = createApp({ log: silent, jobs: false, env: { DATA_DIR: dir, BOT_TOKEN: '', ADMIN_KEY: 'real-pass-1', SEED_FILE: path.join(__dirname, 'fixtures/seed-24h.json') } });
+  await real.start(0, '127.0.0.1');
+  try {
+    assert.ok(fs.existsSync(path.join(dir, 'demo.db')) && fs.existsSync(path.join(dir, 'shinomontazh.db')));
+    assert.equal(real.isDemo, false);
+    assert.equal(real.store.getSetting('business').name, 'Шинный двор 24');
+    assert.equal(real.store.bookingsBetween('2000-01-01', '2100-01-01').length, 0); // демо-записей нет
+    assert.ok(real.auth.check('real-pass-1') && !real.auth.check('demo1234'));
+  } finally { await real.stop(); }
+});

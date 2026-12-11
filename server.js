@@ -30,7 +30,11 @@ app.start().then(port => {
   console.log(`  Запись для клиентов:  http://localhost:${port}`);
   console.log(`  Администратор:        http://localhost:${port}/admin`);
   for (const ip of ips) console.log(`  С телефона (та же Wi-Fi): http://${ip}:${port}`);
-  if (app.bot) console.log(`  Telegram-бот: ${app.bot.username ? '@' + app.bot.username + '  — для уведомлений напишите ему /admin <пароль>' : 'нет связи с Telegram, пробую подключиться…'}`);
+  if (app.bot) {
+    console.log(`  Telegram-бот: ${app.bot.username ? '@' + app.bot.username + '  — для уведомлений напишите ему /admin <пароль>' : 'нет связи с Telegram, пробую подключиться…'}`);
+    console.log(app.bot.webAppUrl ? `  Мини-приложение в Telegram: ${app.bot.webAppUrl}`
+      : '  Мини-приложение в Telegram выключено: укажите в .env PUBLIC_URL=https://… (см. README, «Мини-приложение на своём компьютере»)');
+  }
   else console.log('  Telegram-бот выключен: добавьте BOT_TOKEN в файл .env');
   console.log('\nОстановить: Ctrl + C\n');
 });

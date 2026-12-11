@@ -134,3 +134,30 @@ test('очередь: если Telegram недоступен, сообщение
   assert.equal(texts(100).length, before + 1);
   assert.equal(app.store.outboxSize(), 0);
 });
+
+test('меню бота: кнопки клиента, «Мои записи» с отменой, кнопки администратора', async () => {
+  await msg(600, '/start'); await flush();
+  const hello = sent.filter(m => m.chat_id === 600);
+  assert.ok(hello.some(m => m.reply_markup?.keyboard?.flat().some(b => b.text === '🗂 Мои записи')), 'клавиатура клиента');
+  assert.ok(hello.some(m => m.reply_markup?.inline_keyboard?.[0]?.[0]?.web_app?.url === 'https://example.ru/'), 'кнопка мини-приложения');
+
+  await msg(600, '🗂 Мои записи'); await flush();
+  assert.match(texts(600).at(-1), /Активных записей нет/);
+  const b = B.createBooking(app.store, { ...soon(400), services: ['repair'], radius: 16, name: 'Лев', phone: '+79140001155' }, { source: 'phone', tgChatId: 600 });
+  await msg(600, '/my'); await flush();
+  const last = sent.filter(m => m.chat_id === 600).at(-1);
+  assert.equal(last.reply_markup.inline_keyboard[0][0].callback_data, 'cancel:' + b.id);
+
+  await msg(600, '📍 Адрес и телефон'); await flush();
+  assert.match(texts(600).at(-1), /Демонстрационная/);
+
+  // Администратор: пароль удаляется из чата, появляются кнопки и команды только для этого чата
+  await bot._handle({ message: { chat: { id: 700, type: 'private' }, message_id: 42, text: '/admin test-pass-1' } }); await flush();
+  assert.ok(sent.some(m => m.method === 'deleteMessage' && m.chat_id === 700 && m.message_id === 42));
+  assert.ok(sent.some(m => m.method === 'setMyCommands' && m.scope?.chat_id === 700 && m.commands.some(c => c.command === 'today')));
+  assert.ok(sent.filter(m => m.chat_id === 700).at(-1).reply_markup.keyboard.flat().some(x => x.text === '📋 Сегодня'));
+  await msg(700, '📋 Завтра'); await flush();
+  assert.match(texts(700).at(-1), /📋|записей нет/);
+  await msg(700, '🔕 Отключить уведомления'); await flush();
+  assert.ok(!app.store.tgAdmins().includes(700));
+});

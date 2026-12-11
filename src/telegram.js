@@ -122,9 +122,32 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     _handle: update => handle(update), _jobs: () => jobs(), _flush: () => flush(), _testing: false
   };
 
+  // ---------- Меню бота ----------
+  const CLIENT_COMMANDS = [
+    { command: 'start', description: 'Записаться' },
+    { command: 'my', description: 'Мои записи' },
+    { command: 'contacts', description: 'Адрес и телефон' }
+  ];
+  const ADMIN_COMMANDS = CLIENT_COMMANDS.concat(
+    { command: 'today', description: 'Записи на сегодня' },
+    { command: 'tomorrow', description: 'Записи на завтра' },
+    { command: 'stop', description: 'Отключить уведомления' }
+  );
+  // Кнопки внизу экрана вместо клавиатуры
+  const BTN = { book: '📅 Записаться', my: '🗂 Мои записи', contacts: '📍 Адрес и телефон', today: '📋 Сегодня', tomorrow: '📋 Завтра', stop: '🔕 Отключить уведомления' };
+  const clientKeyboard = () => ({ reply_markup: { resize_keyboard: true, is_persistent: true,
+    keyboard: [[{ text: BTN.book }], [{ text: BTN.my }, { text: BTN.contacts }]] } });
+  const adminKeyboard = () => ({ reply_markup: { resize_keyboard: true, is_persistent: true,
+    keyboard: [[{ text: BTN.today }, { text: BTN.tomorrow }], [{ text: BTN.book }, { text: BTN.my }], [{ text: BTN.stop }]] } });
+  const keyboardFor = chat => store.tgAdmins().includes(chat) ? adminKeyboard() : clientKeyboard();
+  // Кнопка мини-приложения работает только с HTTPS-адресом
+  const bookButton = () => webAppUrl ? { reply_markup: { inline_keyboard: [[{ text: '📅 Записаться', web_app: { url: webAppUrl } }]] } } : {};
+
   async function setupMenu() {
-    await call('setMyCommands', { commands: [{ command: 'start', description: 'Записаться и мои записи' }] });
+    await call('setMyCommands', { commands: CLIENT_COMMANDS });
+    for (const id of store.tgAdmins()) await call('setMyCommands', { commands: ADMIN_COMMANDS, scope: { type: 'chat', chat_id: id } });
     if (webAppUrl) await call('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Записаться', web_app: { url: webAppUrl } } });
+    else await call('setChatMenuButton', { menu_button: { type: 'commands' } });
   }
 
   // ---------- Входящие ----------
@@ -149,7 +172,35 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     if (u.callback_query) return onCallback(u.callback_query);
   }
 
-  const bookButton = () => webAppUrl ? { reply_markup: { inline_keyboard: [[{ text: '📅 Записаться', web_app: { url: webAppUrl } }]] } } : {};
+  function contacts(chat) {
+    const c = cfg().business;
+    return send(chat, `<b>${esc(c.name)}</b>\n📍 ${esc(c.address)}\n☎️ ${V.formatPhone(c.phone)}` + (c.mapUrl ? `\n🗺 <a href="${esc(c.mapUrl)}">Открыть на карте</a>` : ''), keyboardFor(chat));
+  }
+
+  function bookInfo(chat) {
+    if (webAppUrl) return send(chat, 'Выберите услугу и время — откроется запись прямо в Telegram:', bookButton());
+    return send(chat, 'Онлайн-запись в Telegram скоро заработает. Пока записаться можно на сайте или по телефону ' + V.formatPhone(cfg().business.phone) + '.', keyboardFor(chat));
+  }
+
+  // Будущие записи этого чата, у каждой — кнопка отмены
+  function myBookings(chat) {
+    const today = B.nowLocal(cfg()).date;
+    const list = store.bookingsByChat(chat, today).filter(b => b.status === 'new');
+    if (!list.length) return send(chat, 'Активных записей нет.' + (webAppUrl ? ' Записаться можно по кнопке ниже.' : ''), webAppUrl ? bookButton() : keyboardFor(chat));
+    send(chat, `🗂 Ваши записи: ${list.length}`, keyboardFor(chat));
+    for (const b of list) send(chat, card(b) + (b.confirmed ? '\n👍 Вы подтвердили визит' : ''),
+      { reply_markup: { inline_keyboard: [[{ text: 'Отменить запись', callback_data: 'cancel:' + b.id }]] } });
+  }
+
+  function daySchedule(chat, plusDays) {
+    const conf = cfg();
+    const date = tz.addDays(B.nowLocal(conf).date, plusDays);
+    const list = store.bookingsOn(date).filter(B.isActive);
+    if (!list.length) return send(chat, `На ${niceDate(date)} записей нет.`, adminKeyboard());
+    const sum = list.reduce((a, b) => a + b.total, 0);
+    return send(chat, `📋 ${niceDate(date)}: ${list.length} зап., ${rub(sum)}\n\n` + list.map(b =>
+      `<b>${V.minToTime(b.start)}</b> ${who(b)}${b.status === 'arrived' ? ' ✅' : b.confirmed ? ' 👍' : ''}\n${esc(b.items.map(x => x.title).join(', '))} · R${b.radius}`).join('\n\n'), adminKeyboard());
+  }
 
   function onMessage(msg) {
     if (msg.chat.type !== 'private') return; // в группах не работаем
@@ -161,16 +212,22 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     const start = text.match(/^\/start\s+([a-f0-9]{16})$/);
     if (start) {
       const b = store.getBookingByTgCode(start[1]);
-      if (!b || !B.isActive(b) || b.status !== 'new') return send(chat, 'Запись не найдена или уже неактуальна. Записаться заново можно по кнопке ниже.', bookButton());
-      if (b.tgChatId && b.tgChatId !== chat) return send(chat, 'Эта запись уже привязана к другому Telegram.');
+      if (!b || !B.isActive(b) || b.status !== 'new') return send(chat, 'Запись не найдена или уже неактуальна.', keyboardFor(chat));
+      if (b.tgChatId && b.tgChatId !== chat) return send(chat, 'Эта запись уже привязана к другому Telegram.', keyboardFor(chat));
       const linked = store.updateBooking(b.id, { tgChatId: chat });
+      send(chat, 'Готово, запись привязана к этому чату.', keyboardFor(chat));
       return api.confirmToClient(linked);
     }
     if (text === '/start' || text === '/help') {
-      return send(chat, `Здравствуйте! Это бот ${esc(c.name)} 🛞\n\n` +
-        (webAppUrl ? 'Записаться можно прямо здесь — кнопка ниже.' : 'Записаться можно на сайте, а я пришлю напоминание.') +
-        `\n📍 ${esc(c.address)}\n☎️ ${V.formatPhone(c.phone)}`, bookButton());
+      send(chat, `Здравствуйте! Это бот ${esc(c.name)} 🛞\n\n` +
+        'Здесь можно записаться, посмотреть и отменить свои записи. Перед визитом пришлю напоминание.' +
+        `\n📍 ${esc(c.address)}\n☎️ ${V.formatPhone(c.phone)}`, keyboardFor(chat));
+      if (webAppUrl) send(chat, 'Записаться можно прямо здесь:', bookButton());
+      return;
     }
+    if (text === '/my' || text === BTN.my) return myBookings(chat);
+    if (text === '/contacts' || text === BTN.contacts) return contacts(chat);
+    if (text === '/book' || text === BTN.book) return bookInfo(chat);
 
     // Подключение администратора: /admin пароль
     const adm = text.match(/^\/admin\s+(.+)$/);
@@ -178,19 +235,18 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
       if (!adminLimiter.hit('chat:' + chat).ok) return send(chat, 'Слишком много попыток. Попробуйте через 15 минут.');
       if (!auth.check(adm[1])) return send(chat, 'Неверный пароль.');
       store.addTgAdmin(chat);
-      return send(chat, 'Готово! Сюда будут приходить новые записи, отмены и отзывы.\n\n/today — записи на сегодня\n/tomorrow — на завтра\n/stop — отключить уведомления\n\nСообщение с паролем лучше удалить из чата.');
+      call('setMyCommands', { commands: ADMIN_COMMANDS, scope: { type: 'chat', chat_id: chat } });
+      if (msg.message_id) call('deleteMessage', { chat_id: chat, message_id: msg.message_id }); // убираем пароль из переписки
+      return send(chat, 'Готово! Сюда будут приходить новые записи, отмены и отзывы.\nКнопки внизу: записи на сегодня и завтра, отключение уведомлений.', adminKeyboard());
     }
     const isAdmin = store.tgAdmins().includes(chat);
-    if (text === '/stop' && isAdmin) { store.removeTgAdmin(chat); return send(chat, 'Уведомления отключены.'); }
-    if ((text === '/today' || text === '/tomorrow') && isAdmin) {
-      const conf = cfg();
-      const date = tz.addDays(B.nowLocal(conf).date, text === '/tomorrow' ? 1 : 0);
-      const list = store.bookingsOn(date).filter(B.isActive);
-      if (!list.length) return send(chat, `На ${niceDate(date)} записей нет.`);
-      const sum = list.reduce((a, b) => a + b.total, 0);
-      return send(chat, `📋 ${niceDate(date)}: ${list.length} зап., ${rub(sum)}\n\n` + list.map(b =>
-        `<b>${V.minToTime(b.start)}</b> ${who(b)}${b.status === 'arrived' ? ' ✅' : b.confirmed ? ' 👍' : ''}\n${esc(b.items.map(x => x.title).join(', '))} · R${b.radius}`).join('\n\n'));
+    if ((text === '/stop' || text === BTN.stop) && isAdmin) {
+      store.removeTgAdmin(chat);
+      call('deleteMyCommands', { scope: { type: 'chat', chat_id: chat } });
+      return send(chat, 'Уведомления отключены. Включить снова: /admin пароль', clientKeyboard());
     }
+    if ((text === '/today' || text === BTN.today) && isAdmin) return daySchedule(chat, 0);
+    if ((text === '/tomorrow' || text === BTN.tomorrow) && isAdmin) return daySchedule(chat, 1);
 
     // Клиент пишет, что не понравилось, после низкой оценки
     const fb = text && !text.startsWith('/') ? store.awaitingFeedback(chat) : null;
@@ -198,9 +254,9 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
       const feedback = V.cleanText(text, 1000);
       store.updateBooking(fb.id, { feedback, reviewState: 'done' });
       toAdmins(`💬 Отзыв клиента (${fb.rating}★)\n\n${card(fb)}\n${who(fb)}\n\n«${esc(feedback)}»`);
-      return send(chat, 'Спасибо, передали руководителю. Постараемся исправиться!');
+      return send(chat, 'Спасибо, передали руководителю. Постараемся исправиться!', keyboardFor(chat));
     }
-    return send(chat, `Я присылаю подтверждения и напоминания о записи в ${esc(c.name)}.\n☎️ ${V.formatPhone(c.phone)}`, bookButton());
+    return send(chat, 'Выберите действие на кнопках внизу 👇', keyboardFor(chat));
   }
 
   async function onCallback(q) {
