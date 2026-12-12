@@ -61,8 +61,10 @@ test.after(async () => { await app.stop(); mock.close(); });
 // Запись примерно через час (шиномонтаж круглосуточный)
 function soon(minutes = 60) {
   const cfg = B.getConfig(app.store);
-  const t = tz.localParts(Date.now() + minutes * 60000, cfg.schedule.timezone);
-  return { date: t.date, start: Math.ceil(t.min / 30) * 30 % 1440 };
+  // Округляем вверх до получаса сам момент времени, а потом берём дату и время — так 23:45 + округление = завтра 00:00
+  const at = Math.ceil((Date.now() + minutes * 60000) / 1800e3) * 1800e3;
+  const t = tz.localParts(at, cfg.schedule.timezone);
+  return { date: t.date, start: t.min };
 }
 
 test('подключение администратора по паролю', async () => {
@@ -91,6 +93,11 @@ test('запись через мини-приложение: подтвержд�
   await flush();
   assert.match(texts(100).at(-1), /раньше записывались как: Пётр/);
   assert.ok(sent.some(m => m.method === 'setChatMenuButton' && m.menu_button.web_app.url === 'https://example.ru/'));
+  // Описание бота собрано из настроек
+  const desc = sent.find(m => m.method === 'setMyDescription');
+  assert.match(desc.description, /Шинный двор 24 — онлайн-запись[\s\S]*круглосуточно[\s\S]*Демонстрационная/);
+  assert.ok(desc.description.length <= 512);
+  assert.ok(sent.find(m => m.method === 'setMyShortDescription').short_description.length <= 120);
 });
 
 test('напоминание, «Приеду» и отмена кнопкой только из своего чата', async () => {

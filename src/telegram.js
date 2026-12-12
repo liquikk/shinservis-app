@@ -147,6 +147,8 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
       return true;
     },
     useWebhook,
+    // Настройки изменили в админке — обновляем описание бота
+    updateProfile: () => updateProfile().catch(e => log.warn('Telegram: описание не обновлено: ' + e.message)),
     _handle: update => handle(update), _jobs: () => jobs(), _flush: () => flush(), _testing: false
   };
 
@@ -181,7 +183,31 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     ? call('setChatMenuButton', { chat_id: chat, menu_button: { type: 'web_app', text: 'Админка', web_app: { url: adminUrl } } })
     : call('setChatMenuButton', { chat_id: chat, menu_button: { type: 'commands' } });
 
+  // Описание бота берётся из настроек шиномонтажа: его видят до нажатия «Старт» и в профиле бота.
+  // Отправляем, только если текст изменился, — у Telegram на это есть ограничение частоты.
+  async function updateProfile() {
+    const c = cfg();
+    const b = c.business;
+    const allDay = c.schedule.hours.every(h => !h.off && h.open === '00:00' && h.close === '24:00');
+    const description = (`🛞 ${b.name} — онлайн-запись на шиномонтаж.\n\n` +
+      `Выберите услугу, радиус и свободное время — без звонков${allDay ? ', круглосуточно' : ''}. ` +
+      'Пришлём подтверждение и напомним о визите за 2 часа, отменить запись можно кнопкой.\n\n' +
+      `📍 ${b.address}\n☎️ ${V.formatPhone(b.phone)}`).slice(0, 512);
+    const short = `${b.name}: запись на шиномонтаж онлайн. ${b.address}`.slice(0, 120);
+    const sent = store.kvGet('tg_profile', {});
+    if (sent.description !== description) {
+      const r = await call('setMyDescription', { description });
+      if (r.ok) sent.description = description;
+    }
+    if (sent.short !== short) {
+      const r = await call('setMyShortDescription', { short_description: short });
+      if (r.ok) sent.short = short;
+    }
+    store.kvSet('tg_profile', sent);
+  }
+
   async function setupMenu() {
+    await updateProfile();
     await call('setMyCommands', { commands: CLIENT_COMMANDS });
     if (webAppUrl) await call('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Записаться', web_app: { url: webAppUrl } } });
     else await call('setChatMenuButton', { menu_button: { type: 'commands' } });

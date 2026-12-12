@@ -247,6 +247,7 @@ function createApp(opts = {}) {
     demoReadOnly();
     const s = B.validateSettings(body);
     store.tx(() => { store.setSetting('business', s.business); store.setSetting('schedule', s.schedule); store.setSetting('radii', s.radii); });
+    if (bot) bot.updateProfile();
     return s;
   }, { admin: true });
   // Запрет «нельзя вместе» всегда взаимный: отметили у одной услуги — он появится и у второй
@@ -292,10 +293,11 @@ function createApp(opts = {}) {
   on('GET', '/api/admin/export.csv', ({ query, res }) => {
     const from = needDate(query.get('from')), to = needDate(query.get('to'));
     const STATUS = { new: 'ожидается', arrived: 'приехал', noshow: 'не приехал', cancelled: 'отменена' };
+    const SOURCE = { online: 'сайт', telegram: 'Telegram', phone: 'по телефону' };
     const cell = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
     const rows = [['Дата', 'Время', 'Клиент', 'Телефон', 'Услуги', 'Радиус', 'Сумма', 'Статус', 'Источник', 'Оценка']]
       .concat(store.bookingsBetween(from, to).map(b => [b.date, V.minToTime(b.start), b.name, V.formatPhone(b.phone),
-        b.items.map(x => x.title).join(', '), 'R' + b.radius, b.total, STATUS[b.status], b.source, b.rating ?? '']));
+        b.items.map(x => x.title).join(', '), 'R' + b.radius, b.total, STATUS[b.status], SOURCE[b.source] || b.source, b.rating ?? '']));
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="zapisi_${from}_${to}.csv"` });
     res.end('﻿' + rows.map(r => r.map(cell).join(';')).join('\r\n'));
     return null;

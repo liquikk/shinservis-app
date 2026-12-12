@@ -97,7 +97,7 @@ test('админка: запись по телефону, перенос, ста
   const blk = await req('POST', '/api/admin/blocks', { date: future, start: 20 * 60, end: 21 * 60, posts: 1, reason: 'Тест' });
   assert.equal(blk.status, 201);
   assert.equal((await req('DELETE', '/api/admin/blocks/' + blk.data.id)).status, 200);
-  const csv = await req('GET', `/api/admin/export.csv?from=${s.date}&to=${s.date}`);
+  const csv = await req('GET', `/api/admin/export.csv?from=${today < s.date ? today : s.date}&to=${today < s.date ? s.date : today}`);
   assert.match(csv.data, /Ольга/);
   const week = await req('GET', '/api/admin/week?from=' + s.date);
   assert.equal(week.data.days.length, 7);
