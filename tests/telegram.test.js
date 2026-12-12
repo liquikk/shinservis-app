@@ -85,6 +85,11 @@ test('запись через мини-приложение: подтвержд�
   await flush();
   assert.match(texts(555).at(-1), /Вы записаны/);
   assert.match(texts(100).at(-1), /Новая запись через Telegram/);
+  // Тот же номер, другое имя — администратор видит предупреждение
+  const s2 = soon(300);
+  bot.notifyNew(B.createBooking(app.store, { ...s2, services: ['repair'], radius: 16, name: 'Баря', phone: '+79001112233', consent: true }, { source: 'online' }));
+  await flush();
+  assert.match(texts(100).at(-1), /раньше записывались как: Пётр/);
   assert.ok(sent.some(m => m.method === 'setChatMenuButton' && m.menu_button.web_app.url === 'https://example.ru/'));
 });
 
@@ -111,8 +116,7 @@ test('напоминание, «Приеду» и отмена кнопкой т
 test('отзыв после визита: низкая оценка → комментарий руководителю', async () => {
   const s = soon(240);
   const b = B.createBooking(app.store, { ...s, services: ['balance'], radius: 16, name: 'Олег', phone: '+79140001133' }, { source: 'phone', tgChatId: 400 });
-  B.setStatus(app.store, b.id, 'arrived');
-  app.store.updateBooking(b.id, { reviewDue: Date.now() - 1000 });
+  app.store.updateBooking(b.id, { status: 'arrived', reviewDue: Date.now() - 1000 });
   await bot._jobs(); await flush();
   assert.match(texts(400).at(-1), /Как всё прошло/);
   await cb(400, `rate:${b.id}:2`); await flush();

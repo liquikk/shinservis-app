@@ -84,13 +84,17 @@ test('админка: запись по телефону, перенос, ста
   const moved = await req('PATCH', '/api/admin/bookings/' + id, { start: s.next });
   assert.equal(moved.data.start, s.next);
   assert.equal((await req('PATCH', '/api/admin/bookings/' + id, { phone: '123' })).data.field, 'phone');
+  // Отметить «приехал» можно только в день записи — переносим запись на сегодня, на уже прошедшее время
+  const today = (await req('GET', '/api/config')).data.today;
+  assert.equal((await req('PATCH', '/api/admin/bookings/' + id, { date: today, start: 0 })).status, 200);
   assert.equal((await req('POST', `/api/admin/bookings/${id}/status`, { status: 'arrived' })).data.status, 'arrived');
-  const day = await req('GET', '/api/admin/day?date=' + s.date);
+  const day = await req('GET', '/api/admin/day?date=' + today);
   const b = day.data.bookings.find(x => x.id === id);
   assert.equal(b.client.arrived, 1);
   assert.equal((await req('GET', '/api/admin/search?q=000-11')).data[0].id, id);
   assert.equal((await req('GET', '/api/admin/search?q=89140001122')).data[0].id, id);
-  const blk = await req('POST', '/api/admin/blocks', { date: s.date, start: 0, end: 60, posts: 1, reason: 'Тест' });
+  const future = (await req('GET', '/api/config')).data.days.at(-1).date;
+  const blk = await req('POST', '/api/admin/blocks', { date: future, start: 20 * 60, end: 21 * 60, posts: 1, reason: 'Тест' });
   assert.equal(blk.status, 201);
   assert.equal((await req('DELETE', '/api/admin/blocks/' + blk.data.id)).status, 200);
   const csv = await req('GET', `/api/admin/export.csv?from=${s.date}&to=${s.date}`);
@@ -156,4 +160,28 @@ test('демо и рабочий режим хранят данные в раз�
     assert.equal(real.store.bookingsBetween('2000-01-01', '2100-01-01').length, 0); // демо-записей нет
     assert.ok(real.auth.check('real-pass-1') && !real.auth.check('demo1234'));
   } finally { await real.stop(); }
+});
+
+test('админка: поиск «8 924…» находит номер +7 924…, услуги «нельзя вместе» взаимны', async () => {
+  const app2 = createApp({ log: silent, jobs: false, env: { DATA_DIR: tmpDir(), SEED_FILE: path.join(__dirname, '../config/seed.example.json'), ADMIN_KEY: 'test-pass-1', BOT_TOKEN: '' } });
+  const url = 'http://127.0.0.1:' + await app2.start(0, '127.0.0.1');
+  try {
+    const login = await fetch(url + '/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'test-pass-1' }) });
+    const h = { 'Content-Type': 'application/json', Cookie: login.headers.get('set-cookie').split(';')[0] };
+    const B2 = require('../src/booking');
+    B2.createBooking(app2.store, { date: '2026-01-10', start: 600, services: ['repair'], radius: 16, name: 'АБДУЛ', phone: '+79241231232' }, { source: 'phone' });
+    for (const q of ['89241', '8 924 123', '+7 924', 'абдул', 'АбДуЛ']) {
+      const r = await (await fetch(url + '/api/admin/search?q=' + encodeURIComponent(q), { headers: h })).json();
+      assert.equal(r.length, 1, 'поиск: ' + q);
+    }
+    const card = await (await fetch(url + '/api/admin/client?phone=' + encodeURIComponent('8 924 123 12 32'), { headers: h })).json();
+    assert.deepEqual(card.names, ['Абдул']);
+    // Сняли запрет у переобувки — он пропал и у балансировки, и наоборот
+    const st = await (await fetch(url + '/api/admin/settings', { headers: h })).json();
+    const change = st.services.find(s => s.id === 'change');
+    await fetch(url + '/api/admin/services/change', { method: 'PUT', headers: h, body: JSON.stringify({ ...change, excludes: ['swap', 'repair'] }) });
+    const after = (await (await fetch(url + '/api/admin/settings', { headers: h })).json()).services;
+    assert.deepEqual(after.find(s => s.id === 'repair').excludes, ['change']);
+    assert.ok(!after.find(s => s.id === 'balance').excludes.includes('change'));
+  } finally { await app2.stop(); }
 });

@@ -70,11 +70,34 @@ test('администратор может записать вне график
 
 test('блокировка времени закрывает посты', () => {
   const store = memoryStore(); const cfg = B.getConfig(store);
-  B.addBlock(store, { date: '2026-12-10', start: 13 * 60, end: 14 * 60, posts: 2, reason: 'Обед' });
+  B.addBlock(store, { date: '2026-12-10', start: 13 * 60, end: 14 * 60, posts: 2, reason: 'Обед' }, { nowMs: NOW });
   const starts = B.freeStarts(store, cfg, '2026-12-10', 30, { nowMs: NOW });
   assert.ok(!starts.includes(13 * 60) && !starts.includes(13 * 60 + 30) && starts.includes(14 * 60));
   assert.ok(!starts.includes(12 * 60 + 30) || B.freeStarts(store, cfg, '2026-12-10', 60, { nowMs: NOW }).indexOf(12 * 60 + 30) === -1);
-  assert.throws(() => B.addBlock(store, { date: '2026-12-10', start: 600, end: 600 }), /интервал/);
+  assert.throws(() => B.addBlock(store, { date: '2026-12-10', start: 600, end: 600 }, { nowMs: NOW }), /интервал/);
+});
+
+test('блокировки не накладываются сверх числа постов, прошлое закрыть нельзя', () => {
+  const store = memoryStore(); // 2 поста
+  const blk = (over, opts) => B.addBlock(store, { date: '2026-12-10', start: 15 * 60, end: 16 * 60, posts: 1, ...over }, { nowMs: NOW, ...opts });
+  blk();
+  blk({ start: 15 * 60 + 30, end: 17 * 60 });                     // второй пост в пересечении — можно
+  assert.throws(() => blk({ start: 16 * 60 + 30, end: 17 * 60 + 30, posts: 2 }), /закрыто постов: 1 из 2/);
+  assert.throws(() => blk({ start: 15 * 60 + 30, end: 16 * 60 }), /все посты уже закрыты/);
+  assert.throws(() => blk({ start: 8 * 60, end: 9 * 60 }), /уже прошло/);  // сейчас 10:00
+  assert.throws(() => blk({ date: '2026-12-09' }), /уже прошло/);
+});
+
+test('закрытие времени с записями: предупреждение, затем подтверждение', () => {
+  const store = memoryStore();
+  const b = B.createBooking(store, ok({ start: 12 * 60 }), { nowMs: NOW });
+  // Один пост из двух — записи хватает второго поста, предупреждения нет
+  B.addBlock(store, { date: '2026-12-10', start: 12 * 60, end: 13 * 60, posts: 1 }, { nowMs: NOW });
+  // Закрыть и второй — запись останется без поста
+  assert.throws(() => B.addBlock(store, { date: '2026-12-10', start: 12 * 60, end: 13 * 60, posts: 1 }, { nowMs: NOW }),
+    e => e.code === 409 && e.field === 'conflict' && e.extra.conflicts[0].id === b.id);
+  const forced = B.addBlock(store, { date: '2026-12-10', start: 12 * 60, end: 13 * 60, posts: 1, force: true }, { nowMs: NOW });
+  assert.equal(forced.conflicts, 1);
 });
 
 test('перенос записи и смена статуса', () => {
@@ -83,6 +106,8 @@ test('перенос записи и смена статуса', () => {
   const moved = B.updateBooking(store, b.id, { start: 15 * 60, radius: 18 });
   assert.equal(moved.start, 15 * 60);
   assert.equal(moved.total, 3300);
+  assert.throws(() => B.setStatus(store, b.id, 'noshow', { nowMs: NOW }), /после 15:00/);       // запись в 15:00, сейчас 10:00
+  assert.throws(() => B.setStatus(store, b.id, 'arrived', { nowMs: at('2026-12-09', '10:00') }), /в день записи/);
   const arrived = B.setStatus(store, b.id, 'arrived', { nowMs: NOW });
   assert.ok(arrived.reviewDue > NOW);
   assert.throws(() => B.setStatus(store, b.id, 'deleted'), /статус/);
@@ -106,4 +131,31 @@ test('настройки: проверка значений из админки'
   assert.throws(() => B.validateSettings({ ...base, schedule: { ...c.schedule, hours } }), /позже/);
   assert.throws(() => B.validateService({ title: 'X', duration: 30, prices: { 16: 100 } }, c.radii), /короткое/);
   assert.throws(() => B.validateService({ title: 'Мойка', duration: 30, prices: {} }, c.radii), /цену/);
+});
+
+test('несовместимые услуги: переобувка уже включает балансировку', () => {
+  const store = memoryStore();
+  assert.throws(() => B.createBooking(store, ok({ services: ['change', 'balance'] }), { nowMs: NOW }), /вместе не выбираются/);
+  assert.throws(() => B.createBooking(store, ok({ services: ['swap', 'change'] }), { nowMs: NOW }), /вместе не выбираются/);
+  assert.ok(B.createBooking(store, ok({ services: ['swap', 'balance'] }), { nowMs: NOW }));
+});
+
+test('имена: «АБДУЛ» сохраняется как «Абдул», поиск без учёта регистра и «ё»', () => {
+  const store = memoryStore();
+  const b = B.createBooking(store, ok({ name: 'АБДУЛ', phone: '+79241231232' }), { nowMs: NOW });
+  assert.equal(b.name, 'Абдул');
+  store.updateBooking(b.id, { name: 'ПЁТР' }); // старые записи могли сохраниться капсом
+  assert.equal(store.searchBookings({ name: 'петр' }).length, 1);
+  assert.equal(store.searchBookings({ name: 'Пётр' }).length, 1);
+  assert.equal(store.searchBookings({ digits: ['1231232'] }).length, 1);
+});
+
+test('один номер — разные имена: видно в карточке клиента', () => {
+  const store = memoryStore();
+  B.createBooking(store, ok({ name: 'Абдул', phone: '+79241231232' }), { nowMs: NOW });
+  B.createBooking(store, ok({ name: 'Баря', phone: '+79241231232', start: 14 * 60 }), { nowMs: NOW });
+  B.createBooking(store, ok({ name: 'абдул', phone: '+79241231232', start: 16 * 60 }), { nowMs: NOW });
+  const c = store.clientStats('+79241231232');
+  assert.deepEqual(c.names, ['Абдул', 'Баря']); // «абдул» и «Абдул» — одно имя, самое частое первым
+  assert.equal(c.total, 3);
 });

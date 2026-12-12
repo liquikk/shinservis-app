@@ -6,12 +6,14 @@ const V = require('../public/js/validate.js');
 const tz = require('./tz');
 
 const STATUSES = ['new', 'arrived', 'noshow', 'cancelled'];
+// Услуги, которые не заказывают вместе (если в начальных настройках не указано иное)
+const DEFAULT_EXCLUDES = { change: ['swap', 'balance'], swap: ['change'] };
 const isActive = b => b.status !== 'cancelled' && b.status !== 'noshow';
 
 class BookingError extends Error {
-  constructor(message, { field = null, code = 400 } = {}) { super(message); this.field = field; this.code = code; }
+  constructor(message, { field = null, code = 400, extra = {} } = {}) { super(message); this.field = field; this.code = code; this.extra = extra; }
 }
-const fail = (msg, field, code) => { throw new BookingError(msg, { field, code }); };
+const fail = (msg, field, code, extra) => { throw new BookingError(msg, { field, code, extra }); };
 
 // ---------- Настройки ----------
 function getConfig(store, { allServices = false } = {}) {
@@ -30,7 +32,7 @@ function seedIfEmpty(store, seed) {
     store.setSetting('business', s.business);
     store.setSetting('schedule', s.schedule);
     store.setSetting('radii', s.radii);
-    seed.services.forEach((svc, i) => store.saveService(validateService({ ...svc, sort: i, active: true }, s.radii)));
+    seed.services.forEach((svc, i) => store.saveService(validateService({ excludes: DEFAULT_EXCLUDES[svc.id] || [], ...svc, sort: i, active: true }, s.radii)));
   });
   return true;
 }
@@ -100,7 +102,9 @@ function validateService(input, radii) {
     prices[r] = n;
   }
   if (!Object.keys(prices).length) fail('Укажите цену хотя бы для одного радиуса', 'prices');
-  return { id, title, note: V.cleanText(input.note, 120), duration, prices, sort: Number(input.sort) || 0, active: input.active !== false };
+  const excludes = [...new Set((Array.isArray(input.excludes) ? input.excludes : []).map(String))]
+    .filter(x => /^[a-z0-9_-]{1,32}$/.test(x) && x !== id).slice(0, 30);
+  return { id, title, note: V.cleanText(input.note, 120), duration, prices, sort: Number(input.sort) || 0, active: input.active !== false, excludes };
 }
 
 // ---------- Время ----------
@@ -161,6 +165,12 @@ function buildItems(cfg, serviceIds, radius) {
   if (!cfg.radii.includes(radius)) fail('Выберите радиус из списка', 'radius');
   const ids = [...new Set(serviceIds.map(String))];
   if (ids.length > 10) fail('Слишком много услуг', 'services');
+  const chosen = ids.map(id => cfg.services.find(x => x.id === id));
+  // Несовместимые услуги: достаточно, чтобы запрет был указан у одной из двух
+  for (const a of chosen) for (const b of chosen) {
+    if (a && b && a !== b && (a.excludes || []).includes(b.id))
+      fail(`«${a.title}» и «${b.title}» вместе не выбираются — оставьте одну из них`, 'services');
+  }
   const items = ids.map(id => {
     const s = cfg.services.find(x => x.id === id);
     if (!s) fail('Услуга не найдена — обновите страницу', 'services');
@@ -236,6 +246,12 @@ function setStatus(store, id, status, { by = 'admin', nowMs = Date.now() } = {})
   const b = store.getBooking(id);
   if (!b) fail('Запись не найдена', null, 404);
   if (b.status === status) return b;
+  // «Приехал» и «Не приехал» — только в день записи (или задним числом), «Не приехал» — не раньше её начала
+  if (status === 'arrived' || status === 'noshow') {
+    const now = nowLocal(getConfig(store), nowMs);
+    if (b.date > now.date) fail('Отметить «' + (status === 'arrived' ? 'приехал' : 'не приехал') + '» можно только в день записи', 'status', 409);
+    if (status === 'noshow' && b.date === now.date && b.start > now.min) fail('«Не приехал» можно отметить после ' + V.minToTime(b.start), 'status', 409);
+  }
   return store.tx(() => {
     // Вернуть отменённую или «не приехал» можно, только если время ещё свободно
     if (!isActive(b) && (status === 'new' || status === 'arrived')) {
@@ -264,14 +280,44 @@ function cancelByClient(store, id, token, { by = 'client', nowMs = Date.now() } 
 }
 
 // ---------- Блокировки ----------
-function addBlock(store, input) {
+function addBlock(store, input, { nowMs = Date.now() } = {}) {
   const cfg = getConfig(store);
   if (!V.isDate(input.date)) fail('Неверная дата', 'date');
-  const start = Number(input.start), end = Number(input.end), posts = Number(input.posts ?? cfg.schedule.posts);
+  const start = Number(input.start), end = Number(input.end), total = cfg.schedule.posts;
+  const posts = Number(input.posts ?? total);
   const step = cfg.schedule.slotStep;
   if (!V.isInt(start, 0, 1440) || !V.isInt(end, 0, 1440) || end <= start || start % step || end % step) fail('Неверный интервал', 'start');
-  if (!V.isInt(posts, 1, cfg.schedule.posts)) fail('Неверное число постов', 'posts');
-  return store.addBlock({ date: input.date, start, end, posts, reason: V.cleanText(input.reason, 80) });
+  if (!V.isInt(posts, 1, total)) fail('Неверное число постов', 'posts');
+  const now = nowLocal(cfg, nowMs);
+  if (input.date < now.date || (input.date === now.date && end <= now.min)) fail('Это время уже прошло', 'start');
+
+  const blocks = store.blocksOn(input.date);
+  const bookings = store.bookingsOn(input.date).filter(isActive);
+  const blockedAt = m => blocks.filter(x => m >= x.start && m < x.end).reduce((a, x) => a + x.posts, 0);
+  // Нельзя закрыть больше постов, чем есть: проверяем каждую минуту интервала с шагом записи
+  for (let m = start; m < end; m += step) {
+    const already = blockedAt(m);
+    if (already + posts > total) {
+      fail(already >= total
+        ? `В ${V.minToTime(m)} все посты уже закрыты — удалите или измените прежнюю блокировку`
+        : `В ${V.minToTime(m)} уже закрыто постов: ${already} из ${total}. Можно закрыть ещё ${total - already}`, 'posts');
+    }
+  }
+  // Записи, которым не хватит поста после закрытия, — предупреждаем, если администратор не подтвердил
+  const conflicts = [];
+  for (const b of bookings) {
+    if (b.start >= end || b.start + b.dur <= start) continue;
+    for (let m = Math.max(b.start, start); m < Math.min(b.start + b.dur, end); m += step) {
+      const used = bookings.filter(x => m >= x.start && m < x.start + x.dur).length;
+      if (used + blockedAt(m) + posts > total) { conflicts.push(b); break; }
+    }
+  }
+  if (conflicts.length && input.force !== true) {
+    fail(`В это время есть записи, которым не хватит поста: ${conflicts.map(b => V.minToTime(b.start) + ' ' + b.name).join(', ')}. Предупредите клиентов или перенесите записи.`,
+      'conflict', 409, { conflicts: conflicts.map(b => ({ id: b.id, start: b.start, name: b.name, phone: b.phone })) });
+  }
+  const block = store.addBlock({ date: input.date, start, end, posts, reason: V.cleanText(input.reason, 80) });
+  return { ...block, conflicts: conflicts.length };
 }
 
 // ---------- Представления ----------

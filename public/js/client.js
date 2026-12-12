@@ -72,7 +72,7 @@
         const prices = Object.values(s.prices);
         return '<button class="opt' + (state.services.includes(s.id) ? ' sel' : '') + '" data-s="' + esc(s.id) + '" aria-pressed="' + state.services.includes(s.id) + '">' +
           '<span>' + esc(s.title) + '<small>' + esc(s.note) + '</small></span><span class="pr">от ' + rub(Math.min.apply(null, prices)) + '</span></button>';
-      }).join('') + '</div><div id="mine"></div>';
+      }).join('') + '</div>' + (state.note ? '<p class="hint" style="color:var(--acc)">' + esc(state.note) + '</p>' : '') + '<div id="mine"></div>';
     renderMine();
   }
 
@@ -132,7 +132,12 @@
     $('consent').addEventListener('change', e => { state.consent = e.target.checked; $('cErr').textContent = ''; });
   }
   function clearErr(input, id) { input.classList.remove('bad'); $(id).textContent = ''; $('err').textContent = ''; state.error = ''; }
-  function checkName() { const r = Validate.parseName(state.name); $('nm').classList.toggle('bad', !r.ok); $('nmErr').textContent = r.ok ? '' : r.error; if (r.ok) state.name = r.value; return r.ok; }
+  function checkName() {
+    const r = Validate.parseName(state.name);
+    $('nm').classList.toggle('bad', !r.ok); $('nmErr').textContent = r.ok ? '' : r.error;
+    if (r.ok) { state.name = r.value; $('nm').value = r.value; } // «АБДУЛ» → «Абдул»
+    return r.ok;
+  }
   function checkPhone() {
     const r = Validate.parsePhone(state.phone);
     $('ph').classList.toggle('bad', !r.ok); $('phErr').textContent = r.ok ? '' : r.error;
@@ -184,7 +189,15 @@
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     if (b.dataset.s) {
       const id = b.dataset.s;
-      state.services = state.services.includes(id) ? state.services.filter(x => x !== id) : state.services.concat(id);
+      state.note = '';
+      if (state.services.includes(id)) state.services = state.services.filter(x => x !== id);
+      else {
+        // Несовместимые услуги: «Сезонная переобувка» уже включает балансировку и т. п.
+        const a = svc(id);
+        const conflict = state.services.filter(x => (a.excludes || []).includes(x) || (svc(x).excludes || []).includes(id));
+        if (conflict.length) state.note = 'Убрали «' + conflict.map(x => svc(x).title).join('», «') + '»: вместе с «' + a.title + '» не выбирается';
+        state.services = state.services.filter(x => !conflict.includes(x)).concat(id);
+      }
       if (state.radius != null && !state.services.every(x => svc(x).prices[state.radius] != null)) state.radius = null;
       state.time = null; state.slots = null;
     }

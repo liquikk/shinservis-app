@@ -54,21 +54,31 @@
   }
 
   // ---------- Карточка записи ----------
+  // Те же правила, что на сервере: «приехал» — в день записи, «не приехал» — после её начала
+  function canMark(b, status) {
+    const d = S.dayData; if (!d || !d.today) return true;
+    if (b.date > d.today) return false;
+    if (status === 'noshow' && b.date === d.today && b.start > d.nowMin) return b.status === 'noshow';
+    return true;
+  }
   function recHtml(b, { withDate = false, actions = true } = {}) {
     const c = b.client || {};
     const tags = [
       '<span class="tag">' + (SOURCE[b.source] || b.source) + '</span>',
       b.confirmed && b.status === 'new' ? '<span class="tag good">подтвердил 👍</span>' : '',
       b.status === 'cancelled' ? '<span class="tag">' + (b.cancelledBy === 'admin' ? 'отменена' : 'отменил клиент') + '</span>' : '',
-      c.arrived > 0 ? '<span class="tag">визитов: ' + c.arrived + '</span>' : '<span class="tag">новый клиент</span>',
+      c.arrived > 0 ? '<span class="tag">визитов: ' + c.arrived + '</span>'
+        : c.total > 1 ? '<span class="tag">записей: ' + c.total + ', ещё не приезжал</span>' : '<span class="tag">новый клиент</span>',
+      // На этот номер записывались под другими именами — администратору стоит уточнить при звонке
+      (c.names || []).length > 1 ? '<span class="tag warn" title="С этого номера записывались: ' + esc(c.names.join(', ')) + '">на номере имена: ' + esc(c.names.join(', ')) + '</span>' : '',
       c.noshow > 0 ? '<span class="tag warn">неявок: ' + c.noshow + '</span>' : '',
       b.rating ? '<span class="tag ' + (b.rating >= 4 ? 'good' : 'warn') + '">' + b.rating + '★</span>' : '',
       b.sample ? '<span class="tag">тестовая</span>' : ''
     ].join('');
     const acts = !actions ? '' : b.status === 'cancelled'
       ? '<button class="b" data-act="new">Вернуть</button>'
-      : '<button class="b ok' + (b.status === 'arrived' ? ' on' : '') + '" data-act="arrived">Приехал</button>' +
-        '<button class="b no' + (b.status === 'noshow' ? ' on' : '') + '" data-act="noshow">Не приехал</button>' +
+      : (canMark(b, 'arrived') ? '<button class="b ok' + (b.status === 'arrived' ? ' on' : '') + '" data-act="arrived">Приехал</button>' : '') +
+        (canMark(b, 'noshow') ? '<button class="b no' + (b.status === 'noshow' ? ' on' : '') + '" data-act="noshow">Не приехал</button>' : '') +
         '<button class="b" data-act="edit">Изменить</button>' +
         '<button class="b ghost" data-act="cancelled" aria-label="Отменить запись" title="Отменить запись">✕</button>';
     return '<div class="rec ' + b.status + '" data-id="' + esc(b.id) + '" data-date="' + b.date + '">' +
@@ -130,7 +140,7 @@
     $('dLoad').innerHTML = cells;
     const span = to - from, n = Math.min(6, span);
     $('dTicks').innerHTML = Array.from({ length: n + 1 }, (_, i) => '<span>' + U.pad(Math.round(from + span * i / n)) + ':00</span>').join('');
-    $('dBlocks').innerHTML = d.blocks.map(x => '<span class="blk">🚫 ' + hm(x.start) + '–' + hm(x.end) + (x.posts < d.posts ? ' · постов: ' + x.posts : '') + (x.reason ? ' · ' + esc(x.reason) : '') +
+    $('dBlocks').innerHTML = d.blocks.map(x => '<span class="blk">🚫 ' + hm(x.start) + '–' + hm(x.end) + ' · ' + (x.posts < d.posts ? 'закрыто постов: ' + x.posts + ' из ' + d.posts : 'закрыты все посты') + (x.reason ? ' · «' + esc(x.reason) + '»' : '') +
       '<button data-block="' + x.id + '" aria-label="Открыть время" title="Открыть время">×</button></span>').join('');
     $('dList').innerHTML = list.length ? list.map(b => recHtml(b)).join('') : '<div class="empty">' + (d.hours ? 'На этот день записей нет' : 'Выходной день') + '</div>';
   }
@@ -161,9 +171,23 @@
         '<h3>' + DOW[p.dow] + ', ' + p.d + ' ' + U.MON_SHORT[p.m - 1] + '</h3>' +
         '<div class="sum">' + (d.hours ? live.length + ' зап. · ' + rub(sum) : 'выходной') + '</div>' +
         live.map(b => '<span class="chipb ' + b.status + '">' + hm(b.start) + ' ' + esc(b.name) + '</span>').join('') +
-        (d.blocks.length ? '<span class="chipb" style="border-left-color:#a55">🚫 закрыто: ' + d.blocks.length + '</span>' : '') + '</div>';
+        closedChips(d.blocks, w.posts) + '</div>';
     }).join('');
     $('wSum').textContent = 'За неделю: ' + count + ' зап., ' + rub(total);
+  }
+  // Закрытое время в неделе: объединяем пересекающиеся интервалы, «все посты» или «часть постов»
+  function closedChips(blocks, posts) {
+    if (!blocks.length) return '';
+    const sorted = [...blocks].sort((a, b) => a.start - b.start), merged = [];
+    for (const x of sorted) {
+      const last = merged[merged.length - 1];
+      if (last && x.start <= last.end) { last.end = Math.max(last.end, x.end); last.full = last.full || x.posts >= posts; }
+      else merged.push({ start: x.start, end: x.end, full: x.posts >= posts });
+    }
+    const allDay = merged.length === 1 && merged[0].start === 0 && merged[0].end === 1440 && merged[0].full;
+    if (allDay) return '<span class="chipb" style="border-left-color:#a55">🚫 закрыто весь день</span>';
+    return merged.slice(0, 3).map(m => '<span class="chipb" style="border-left-color:#a55" title="' + (m.full ? 'закрыты все посты' : 'закрыта часть постов') + '">🚫 ' + hm(m.start) + '–' + hm(m.end) + (m.full ? '' : ' (частично)') + '</span>').join('') +
+      (merged.length > 3 ? '<span class="chipb" style="border-left-color:#a55">🚫 ещё ' + (merged.length - 3) + '</span>' : '');
   }
   const openDayFromWeek = e => { const el = e.target.closest('.wd'); if (!el) return; S.day = el.dataset.date; openTab('day'); };
   $('week').addEventListener('click', openDayFromWeek);
@@ -179,12 +203,13 @@
     const q = $('q').value.trim();
     if (q.length < 3) { $('results').innerHTML = ''; $('client').innerHTML = ''; return; }
     let list; try { list = await api('/api/admin/search?q=' + encodeURIComponent(q)); } catch (e) { return; }
-    const phones = [...new Set(list.map(b => b.phone))];
-    if (phones.length === 1) {
-      const c = list[0].client, spent = list.filter(b => b.status === 'arrived').reduce((a, b) => a + b.total, 0);
-      $('client').innerHTML = '<div class="card" style="margin:0 0 12px"><h3>' + esc(list[0].name) + ' · ' + esc(Validate.formatPhone(phones[0])) + '</h3>' +
-        '<p class="mute" style="margin:0">Записей: ' + c.total + ' · приезжал: ' + c.arrived + ' · не приехал: ' + c.noshow + ' · отменил: ' + c.cancelled + ' · оплачено услуг на ' + rub(spent) + '</p></div>';
-    } else $('client').innerHTML = '';
+    // Клиент = номер телефона. Карточка на каждый найденный номер, со всеми именами
+    const byPhone = new Map();
+    list.forEach(b => { if (!byPhone.has(b.phone)) byPhone.set(b.phone, b.client); });
+    $('client').innerHTML = [...byPhone].slice(0, 6).map(([phone, c]) =>
+      '<div class="card" style="margin:0 0 8px"><h3>' + esc(c.names.join(' / ')) + ' · ' + esc(Validate.formatPhone(phone)) + '</h3>' +
+      '<p class="mute" style="margin:0">Записей: ' + c.total + ' · приезжал: ' + c.arrived + ' · не приехал: ' + c.noshow + ' · отменил: ' + c.cancelled + ' · оплачено услуг на ' + rub(c.spent) + '</p>' +
+      (c.names.length > 1 ? '<p class="small" style="margin:6px 0 0;color:var(--err)">С этого номера записывались под разными именами — уточните у клиента при звонке.</p>' : '') + '</div>').join('');
     $('results').innerHTML = list.length ? list.map(b => recHtml(b, { withDate: true, actions: false })).join('') : '<div class="empty">Ничего не нашлось</div>';
   }
   $('results').addEventListener('click', e => { const r = e.target.closest('.rec'); if (!r || e.target.closest('a')) return; S.day = r.dataset.date; openTab('day'); });
@@ -206,7 +231,7 @@
     $('bName').value = b ? b.name : ''; $('bPhone').value = b ? Validate.formatPhone(b.phone) : '';
     ['bErr', 'bNameErr', 'bPhoneErr'].forEach(id => { $(id).textContent = ''; });
     $('bName').classList.remove('bad'); $('bPhone').classList.remove('bad');
-    $('bClient').textContent = b && b.client ? 'Клиент: записей ' + b.client.total + ', приезжал ' + b.client.arrived + ', не приехал ' + b.client.noshow : '';
+    $('bClient').innerHTML = b && b.client ? clientLine(b.client) : '';
     await loadTimes(b ? b.start : null);
     $('bDlg').showModal();
   }
@@ -226,12 +251,40 @@
     const firstIn = r.starts.find(m => inHours(m) && upcoming(m)) ?? r.starts.find(upcoming);
     if (r.starts.map(String).includes(prev)) $('bTime').value = prev;
     else if (firstIn != null) $('bTime').value = String(firstIn);
-    $('bErr').textContent = '';
+    if (!/^Сняли/.test($('bErr').textContent)) $('bErr').textContent = '';
   }
-  $('bServices').addEventListener('change', () => loadTimes());
+  // Несовместимые услуги: отметили одну — снимаем вторую и объясняем почему
+  async function dropConflicts(container, changed, note) {
+    const c = await cfg();
+    const svc = id => c.services.find(s => s.id === id);
+    const a = svc(changed.value);
+    if (!changed.checked || !a) return;
+    const removed = [];
+    container.querySelectorAll('input:checked').forEach(inp => {
+      const b = svc(inp.value);
+      if (inp !== changed && b && ((a.excludes || []).includes(b.id) || (b.excludes || []).includes(a.id))) { inp.checked = false; removed.push(b.title); }
+    });
+    if (removed.length) note('Сняли «' + removed.join('», «') + '» — вместе с «' + a.title + '» не выбирается');
+  }
+  $('bServices').addEventListener('change', async e => { await dropConflicts($('bServices'), e.target, t => { $('bErr').textContent = t; }); loadTimes(); });
   $('bRadius').addEventListener('change', () => loadTimes());
   $('bDate').addEventListener('change', () => loadTimes());
   $('bCancel').addEventListener('click', () => $('bDlg').close());
+  // Карточка клиента одной строкой: имена, визиты, неявки
+  function clientLine(c) {
+    return 'Клиент: ' + esc(c.names.join(' / ')) + ' — записей ' + c.total + ', приезжал ' + c.arrived + ', не приехал ' + c.noshow +
+      (c.names.length > 1 ? ' <span style="color:var(--err)">· на номере разные имена</span>' : '');
+  }
+  // Ввели номер, который уже есть в базе, — подсказываем, кто это, и предлагаем подставить имя
+  $('bPhone').addEventListener('change', async () => {
+    const p = Validate.parsePhone($('bPhone').value);
+    if (!p.ok) { $('bClient').innerHTML = ''; return; }
+    let c; try { c = await api('/api/admin/client?phone=' + encodeURIComponent(p.value)); } catch (e) { return; }
+    if (!c.total) { $('bClient').textContent = 'Новый клиент — с этого номера ещё не записывались.'; return; }
+    $('bClient').innerHTML = clientLine(c) + (Validate.searchKey($('bName').value.trim()) !== Validate.searchKey(c.names[0])
+      ? ' <button type="button" class="b" id="bUseName" style="min-height:32px;margin-left:6px">Подставить «' + esc(c.names[0]) + '»</button>' : '');
+    const btn = $('bUseName'); if (btn) btn.onclick = () => { $('bName').value = c.names[0]; btn.remove(); };
+  });
   $('bPhone').addEventListener('input', e => { const v = e.target.value; if (v.length >= (e.target.dataset.prev || '').length) e.target.value = Validate.maskPhone(v); e.target.dataset.prev = e.target.value; $('bPhoneErr').textContent = ''; e.target.classList.remove('bad'); });
   $('bName').addEventListener('input', e => { $('bNameErr').textContent = ''; e.target.classList.remove('bad'); });
   $('bForm').addEventListener('submit', async e => {
@@ -268,16 +321,25 @@
     $('kFrom').value = String(Math.max(from, 13 * 60 < to ? 13 * 60 : from)); $('kTo').value = String(Math.min(to, Number($('kFrom').value) + 60));
     $('kPosts').innerHTML = Array.from({ length: d.posts }, (_, i) => '<option value="' + (i + 1) + '">' + (i + 1 === d.posts ? 'все (' + d.posts + ')' : i + 1) + '</option>').join('');
     $('kPosts').value = String(d.posts); $('kReason').value = ''; $('kErr').textContent = '';
+    kForce = false; $('kSubmit').textContent = 'Закрыть время';
     $('kDlg').showModal();
   });
   $('kCancel').addEventListener('click', () => $('kDlg').close());
+  // Если в это время есть записи, сервер сначала предупредит; второй клик — «Всё равно закрыть»
+  let kForce = false;
+  ['kFrom', 'kTo', 'kPosts'].forEach(id => $(id).addEventListener('change', () => { kForce = false; $('kSubmit').textContent = 'Закрыть время'; $('kErr').textContent = ''; }));
   $('kForm').addEventListener('submit', async e => {
     e.preventDefault();
     if (Number($('kTo').value) <= Number($('kFrom').value)) { $('kErr').textContent = 'Время «до» должно быть позже «с»'; return; }
     try {
-      await api('/api/admin/blocks', { method: 'POST', body: { date: S.day, start: Number($('kFrom').value), end: Number($('kTo').value), posts: Number($('kPosts').value), reason: $('kReason').value } });
-      $('kDlg').close(); toast('Время закрыто. Уже существующие записи не отменены — проверьте их.'); loadDay();
-    } catch (err) { $('kErr').textContent = err.message; }
+      const r = await api('/api/admin/blocks', { method: 'POST', body: { date: S.day, start: Number($('kFrom').value), end: Number($('kTo').value), posts: Number($('kPosts').value), reason: $('kReason').value, force: kForce } });
+      $('kDlg').close();
+      toast(r.conflicts ? 'Время закрыто. Записей без поста: ' + r.conflicts + ' — позвоните клиентам и перенесите их.' : 'Время закрыто');
+      loadDay();
+    } catch (err) {
+      $('kErr').textContent = err.message;
+      if (err.field === 'conflict') { kForce = true; $('kSubmit').textContent = 'Всё равно закрыть'; }
+    }
   });
 
   // ---------- Отчёты ----------
@@ -427,11 +489,14 @@
   });
 
   function serviceForm(s, radii) {
+    const others = ((S.settings && S.settings.services) || []).filter(o => o.id !== s.id);
     return '<form class="svc" data-id="' + esc(s.id || '') + '">' +
       '<div class="row"><div><label class="l">Название</label><input class="field" name="title" maxlength="60" value="' + esc(s.title || '') + '"></div>' +
       '<div><label class="l">Длительность, мин</label><input class="field" name="duration" type="number" min="5" max="480" value="' + (s.duration || 30) + '"></div></div>' +
       '<label class="l">Пояснение для клиента</label><input class="field" name="note" maxlength="120" value="' + esc(s.note || '') + '">' +
       '<div class="prices">' + radii.map(r => '<label>R' + r + '<input class="field" name="p' + r + '" type="number" min="0" step="50" value="' + (s.prices && s.prices[r] != null ? s.prices[r] : '') + '"></label>').join('') + '</div>' +
+      (others.length ? '<label class="l">Нельзя заказать вместе с</label><div class="checks">' + others.map(o =>
+        '<label><input type="checkbox" name="ex" value="' + esc(o.id) + '"' + ((s.excludes || []).includes(o.id) || (o.excludes || []).includes(s.id) ? ' checked' : '') + '>' + esc(o.title) + '</label>').join('') + '</div>' : '') +
       '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="active"' + (s.active !== false ? ' checked' : '') + '> показывать клиентам</label>' +
       '<p class="err"></p><p class="okmsg"></p>' +
       '<div style="display:flex;gap:8px;margin-top:8px"><button class="b pri" type="submit">Сохранить</button>' +
@@ -447,7 +512,8 @@
     e.preventDefault();
     const f = e.target, id = f.dataset.id;
     const prices = {}; S.settings.radii.forEach(r => { const v = f.elements['p' + r].value.trim(); if (v !== '') prices[r] = Number(v); });
-    const body = { title: f.elements.title.value, note: f.elements.note.value, duration: Number(f.elements.duration.value), prices, active: f.elements.active.checked,
+    const excludes = [...f.querySelectorAll('input[name=ex]:checked')].map(i => i.value);
+    const body = { title: f.elements.title.value, note: f.elements.note.value, duration: Number(f.elements.duration.value), prices, active: f.elements.active.checked, excludes,
       sort: id ? (S.settings.services.find(s => s.id === id) || {}).sort : undefined };
     f.querySelector('.err').textContent = ''; f.querySelector('.okmsg').textContent = '';
     try {

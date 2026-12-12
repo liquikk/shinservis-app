@@ -63,8 +63,19 @@
     if (!/^[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё .'\-]*$/.test(v)) return { ok: false, error: 'Имя — только буквы, пробел и дефис' };
     if ((v.match(/[A-Za-zА-Яа-яЁё]/g) || []).length < 2) return { ok: false, error: 'Имя слишком короткое' };
     if (v.length > 40) return { ok: false, error: 'Имя слишком длинное' };
-    return { ok: true, value: v };
+    if (/(.)\1\1/i.test(v.replace(/[ .'\-]/g, ''))) return { ok: false, error: 'Проверьте имя — похоже на опечатку' };
+    return { ok: true, value: capitalizeName(v) };
   }
+
+  // «АБДУЛ», «абдул» → «Абдул», «анна-мария» → «Анна-Мария».
+  // Слова со смешанным регистром («МакКуин», «О'Нил») не трогаем.
+  function capitalizeName(v) {
+    return v.replace(/[A-Za-zА-Яа-яЁё]+/g, w =>
+      w === w.toUpperCase() || w === w.toLowerCase() ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w);
+  }
+
+  // Для поиска: без регистра, «ё» = «е»
+  function searchKey(s) { return String(s == null ? '' : s).toLowerCase().replace(/ё/g, 'е'); }
 
   // ---------- Дата и время ----------
   function isDate(s) {
@@ -85,7 +96,7 @@
     return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
   }
 
-  const api = { parsePhone, formatPhone, maskPhone, parseName, isDate, isTime, timeToMin, minToTime, isInt, cleanText };
+  const api = { parsePhone, formatPhone, maskPhone, parseName, capitalizeName, searchKey, isDate, isTime, timeToMin, minToTime, isInt, cleanText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Validate = api;
 })(typeof self !== 'undefined' ? self : this);

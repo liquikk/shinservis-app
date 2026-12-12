@@ -59,7 +59,7 @@
 ```bash
 npm start          # обычный режим, база в ./data
 npm run demo       # демо-режим: вымышленный шиномонтаж и тестовые записи
-npm test           # 35 автотестов
+npm test           # 41 автотест
 ```
 
 Откройте http://localhost:3000 (запись) и http://localhost:3000/admin (расписание).

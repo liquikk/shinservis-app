@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { searchKey } = require('../public/js/validate.js');
 
 const MIGRATIONS = [
   // 1 — первая версия схемы
@@ -49,6 +50,12 @@ const MIGRATIONS = [
   // 2 — пометка тестовых записей (для показа), их можно удалить одной кнопкой
   `
   ALTER TABLE bookings ADD COLUMN sample INTEGER NOT NULL DEFAULT 0;
+  `,
+  // 3 — несовместимые услуги: переобувка уже включает балансировку, а перестановка колёс в сборе её заменяет
+  `
+  ALTER TABLE services ADD COLUMN excludes TEXT NOT NULL DEFAULT '[]';
+  UPDATE services SET excludes = '["swap","balance"]' WHERE id = 'change';
+  UPDATE services SET excludes = '["change"]' WHERE id = 'swap';
   `
 ];
 
@@ -56,6 +63,8 @@ function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+  // Поиск по имени без учёта регистра: встроенный LIKE в SQLite не различает регистр только у латиницы
+  db.function('search_key', { deterministic: true }, s => searchKey(s));
   const version = db.prepare('PRAGMA user_version').get().user_version;
   for (let v = version; v < MIGRATIONS.length; v++) {
     db.exec('BEGIN');
@@ -102,13 +111,13 @@ function createStore(db) {
     // ---------- Услуги ----------
     listServices({ all = false } = {}) {
       return q(`SELECT * FROM services ${all ? '' : 'WHERE active = 1'} ORDER BY sort, title`).all()
-        .map(r => ({ id: r.id, title: r.title, note: r.note, duration: r.duration, prices: JSON.parse(r.prices), sort: r.sort, active: !!r.active }));
+        .map(r => ({ id: r.id, title: r.title, note: r.note, duration: r.duration, prices: JSON.parse(r.prices), sort: r.sort, active: !!r.active, excludes: JSON.parse(r.excludes || '[]') }));
     },
     saveService(s) {
-      q(`INSERT INTO services(id, title, note, duration, prices, sort, active) VALUES(?, ?, ?, ?, ?, ?, ?)
+      q(`INSERT INTO services(id, title, note, duration, prices, sort, active, excludes) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title = excluded.title, note = excluded.note, duration = excluded.duration,
-         prices = excluded.prices, sort = excluded.sort, active = excluded.active`)
-        .run(s.id, s.title, s.note, s.duration, JSON.stringify(s.prices), s.sort, s.active ? 1 : 0);
+         prices = excluded.prices, sort = excluded.sort, active = excluded.active, excludes = excluded.excludes`)
+        .run(s.id, s.title, s.note, s.duration, JSON.stringify(s.prices), s.sort, s.active ? 1 : 0, JSON.stringify(s.excludes || []));
     },
     deleteService(id) { q('DELETE FROM services WHERE id = ?').run(id); },
 
@@ -130,10 +139,19 @@ function createStore(db) {
     },
     bookingsByChat(chatId, fromDate) { return q('SELECT * FROM bookings WHERE tg_chat_id = ? AND date >= ? ORDER BY date, start LIMIT 20').all(chatId, fromDate).map(rowToBooking); },
     bookingsByPhone(phone) { return q('SELECT * FROM bookings WHERE phone = ? ORDER BY date DESC, start DESC LIMIT 50').all(phone).map(rowToBooking); },
-    searchBookings(text) {
-      const like = '%' + text.replace(/[%_]/g, '') + '%';
-      return q(`SELECT * FROM bookings WHERE phone LIKE ? OR name LIKE ? ORDER BY date DESC, start DESC LIMIT 30`)
-        .all(like, like).map(rowToBooking);
+    // Поиск по имени (без регистра, «ё» = «е») или по цифрам телефона
+    searchBookings({ name, digits }) {
+      const clean = s => '%' + String(s).replace(/[%_\\]/g, '') + '%';
+      const cond = [], args = [];
+      if (name) { cond.push('search_key(name) LIKE ?'); args.push(clean(searchKey(name))); }
+      for (const d of digits || []) { cond.push('phone LIKE ?'); args.push(clean(d)); }
+      if (!cond.length) return [];
+      return q(`SELECT * FROM bookings WHERE ${cond.join(' OR ')} ORDER BY date DESC, start DESC LIMIT 50`).all(...args).map(rowToBooking);
+    },
+    // Все имена, под которыми записывались с этого номера (самое частое — первым)
+    namesByPhone(phone) {
+      return q(`SELECT name, COUNT(*) n, MAX(created) last FROM bookings WHERE phone = ? GROUP BY search_key(name) ORDER BY n DESC, last DESC`)
+        .all(phone).map(r => r.name);
     },
     updateBooking(id, fields) {
       const map = { date: 'date', start: 'start', dur: 'dur', items: 'items', radius: 'radius', total: 'total',
@@ -172,9 +190,11 @@ function createStore(db) {
     deleteSamples() { return q('DELETE FROM bookings WHERE sample = 1').run().changes; },
     clientStats(phone) {
       const r = q(`SELECT COUNT(*) total,
-          SUM(status = 'arrived') arrived, SUM(status = 'noshow') noshow, SUM(status = 'cancelled') cancelled
+          SUM(status = 'arrived') arrived, SUM(status = 'noshow') noshow, SUM(status = 'cancelled') cancelled,
+          SUM(CASE WHEN status = 'arrived' THEN total ELSE 0 END) spent
           FROM bookings WHERE phone = ?`).get(phone);
-      return { total: r.total, arrived: r.arrived || 0, noshow: r.noshow || 0, cancelled: r.cancelled || 0 };
+      return { total: r.total, arrived: r.arrived || 0, noshow: r.noshow || 0, cancelled: r.cancelled || 0,
+        spent: r.spent || 0, names: r.total ? store.namesByPhone(phone) : [] };
     },
 
     // ---------- Блокировки времени ----------

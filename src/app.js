@@ -78,7 +78,7 @@ function createApp(opts = {}) {
       business: { ...c.business, phonePretty: V.formatPhone(c.business.phone) },
       schedule: { slotStep: c.schedule.slotStep, daysAhead: c.schedule.daysAhead, posts: c.schedule.posts, hours: c.schedule.hours },
       radii: c.radii,
-      services: c.services.map(({ id, title, note, duration, prices }) => ({ id, title, note, duration, prices })),
+      services: c.services.map(({ id, title, note, duration, prices, excludes }) => ({ id, title, note, duration, prices, excludes })),
       days: B.bookableDays(c),
       today: B.nowLocal(c).date,
       // Фото из public/img — только те, что реально лежат в папке
@@ -190,11 +190,23 @@ function createApp(opts = {}) {
 
   on('GET', '/api/admin/search', ({ query }) => {
     const qtext = V.cleanText(query.get('q'), 40);
-    const digits = qtext.replace(/\D/g, '');
     if (qtext.length < 3) return [];
-    // По телефону ищем по последним цифрам, чтобы «111-22» и «8900111…» находили одно и то же
-    const needle = digits.length >= 3 ? (digits.length >= 11 ? digits.slice(-10) : digits) : qtext;
-    return store.searchBookings(needle).map(b => B.adminView(b, store));
+    const digits = qtext.replace(/\D/g, '');
+    const letters = qtext.replace(/[^A-Za-zА-Яа-яЁё \-]/g, '').trim();
+    // По телефону: «8 924 123», «+7 924 123» и «924 123» должны находить один и тот же номер
+    const needles = [];
+    if (digits.length >= 3) {
+      needles.push(digits.length >= 11 ? digits.slice(-10) : digits);
+      if (digits.length >= 4 && digits.length < 11 && /^[78]/.test(digits)) needles.push(digits.slice(1));
+    }
+    return store.searchBookings({ name: letters.length >= 2 ? letters : null, digits: needles }).map(b => B.adminView(b, store));
+  }, { admin: true });
+
+  // Карточка клиента по номеру: под какими именами записывался, сколько раз приезжал
+  on('GET', '/api/admin/client', ({ query }) => {
+    const p = V.parsePhone(query.get('phone'));
+    if (!p.ok) throw new HttpError(400, p.error);
+    return { phone: p.value, ...store.clientStats(p.value), last: store.bookingsByPhone(p.value).slice(0, 5).map(b => B.adminView(b)) };
   }, { admin: true });
 
   on('POST', '/api/admin/blocks', ({ body }) => [201, B.addBlock(store, body)], { admin: true });
@@ -237,17 +249,36 @@ function createApp(opts = {}) {
     store.tx(() => { store.setSetting('business', s.business); store.setSetting('schedule', s.schedule); store.setSetting('radii', s.radii); });
     return s;
   }, { admin: true });
+  // Запрет «нельзя вместе» всегда взаимный: отметили у одной услуги — он появится и у второй
+  function saveServiceSymmetric(s) {
+    store.tx(() => {
+      const all = store.listServices({ all: true });
+      s.excludes = s.excludes.filter(id => all.some(o => o.id === id));
+      store.saveService(s);
+      for (const o of all) {
+        if (o.id === s.id) continue;
+        const has = o.excludes.includes(s.id), should = s.excludes.includes(o.id);
+        if (has !== should) store.saveService({ ...o, excludes: should ? o.excludes.concat(s.id) : o.excludes.filter(x => x !== s.id) });
+      }
+    });
+    return s;
+  }
   on('PUT', '/api/admin/services/:id', ({ params, body }) => {
     demoReadOnly();
-    const s = B.validateService({ ...body, id: params.id }, store.getSetting('radii'));
-    store.saveService(s); return s;
+    return saveServiceSymmetric(B.validateService({ ...body, id: params.id }, store.getSetting('radii')));
   }, { admin: true });
   on('POST', '/api/admin/services', ({ body }) => {
     demoReadOnly();
-    const s = B.validateService({ ...body, id: null, sort: store.listServices({ all: true }).length }, store.getSetting('radii'));
-    store.saveService(s); return [201, s];
+    return [201, saveServiceSymmetric(B.validateService({ ...body, id: null, sort: store.listServices({ all: true }).length }, store.getSetting('radii')))];
   }, { admin: true });
-  on('DELETE', '/api/admin/services/:id', ({ params }) => { demoReadOnly(); store.deleteService(params.id); return { ok: true }; }, { admin: true });
+  on('DELETE', '/api/admin/services/:id', ({ params }) => {
+    demoReadOnly();
+    store.tx(() => {
+      store.deleteService(params.id);
+      for (const o of store.listServices({ all: true })) if (o.excludes.includes(params.id)) store.saveService({ ...o, excludes: o.excludes.filter(x => x !== params.id) });
+    });
+    return { ok: true };
+  }, { admin: true });
 
   on('POST', '/api/admin/password', ({ body }) => {
     if (isDemo) throw new HttpError(403, 'В демо-версии пароль не меняется');
@@ -312,7 +343,7 @@ function createApp(opts = {}) {
       const [code, data] = Array.isArray(out) && typeof out[0] === 'number' ? out : [200, out];
       sendJson(res, code, data);
     } catch (e) {
-      if (e instanceof B.BookingError) return sendJson(res, e.code, { error: e.message, field: e.field });
+      if (e instanceof B.BookingError) return sendJson(res, e.code, { error: e.message, field: e.field, ...e.extra });
       if (e instanceof HttpError) return sendJson(res, e.code, { error: e.message, ...e.extra });
       log.error('Ошибка сервера:', e);
       sendJson(res, 500, { error: 'Ошибка сервера, попробуйте ещё раз' });

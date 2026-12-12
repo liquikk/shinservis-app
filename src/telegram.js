@@ -95,7 +95,12 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     get online() { return online; },
     webAppUrl,
 
-    notifyNew(b) { toAdmins(`🆕 Новая запись ${SOURCE[b.source] || ''}\n\n${card(b)}\n${who(b)}`); },
+    notifyNew(b) {
+      // С этого номера записывались под другими именами — стоит уточнить, кто приедет
+      const other = store.namesByPhone(b.phone).filter(n => V.searchKey(n) !== V.searchKey(b.name));
+      toAdmins(`🆕 Новая запись ${SOURCE[b.source] || ''}\n\n${card(b)}\n${who(b)}` +
+        (other.length ? `\n⚠️ С этого номера раньше записывались как: ${esc(other.join(', '))}` : ''));
+    },
     notifyCancel(b) {
       const by = b.cancelledBy === 'telegram' ? ' в Telegram' : b.cancelledBy === 'client' ? ' на сайте' : '';
       toAdmins(`❌ Клиент отменил запись${by}\n\n${card(b)}\n${who(b)}`);

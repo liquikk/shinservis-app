@@ -74,7 +74,7 @@ function fill(store) {
   const today = B.nowLocal(c).date;
   if (store.bookingsBetween(tz.addDays(today, -1), tz.addDays(today, 6)).length) return;
   generate(store, { from: -70, to: 6 });
-  store.addBlock({ date: tz.addDays(today, 1), start: 13 * 60, end: 14 * 60, posts: 1, reason: 'Обслуживание подъёмника' });
+  try { B.addBlock(store, { date: tz.addDays(today, 1), start: 13 * 60, end: 14 * 60, posts: 1, reason: 'Обслуживание подъёмника', force: true }); } catch { /* нет места — без блокировки */ }
 }
 
 function reset(store, seed) {
