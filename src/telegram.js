@@ -5,6 +5,7 @@
 const crypto = require('node:crypto');
 const V = require('../public/js/validate.js');
 const B = require('./booking');
+const { buildReport } = require('./report');
 const tz = require('./tz');
 
 const REMIND_BEFORE_MIN = 120;
@@ -155,15 +156,16 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     { command: 'panel', description: 'Открыть админку' },
     { command: 'today', description: 'Записи на сегодня' },
     { command: 'tomorrow', description: 'Записи на завтра' },
+    { command: 'report', description: 'Итоги недели' },
     { command: 'stop', description: 'Отключить уведомления' }
   ];
   // Кнопки внизу экрана вместо клавиатуры
   const BTN = { book: '📅 Записаться', my: '🗂 Мои записи', contacts: '📍 Адрес и телефон',
-    panel: '🛠 Админка', today: '📋 Сегодня', tomorrow: '📋 Завтра', stop: '🔕 Отключить уведомления' };
+    panel: '🛠 Админка', today: '📋 Сегодня', tomorrow: '📋 Завтра', report: '📊 Отчёт', stop: '🔕 Отключить уведомления' };
   const clientKeyboard = () => ({ reply_markup: { resize_keyboard: true, is_persistent: true,
     keyboard: [[{ text: BTN.book }], [{ text: BTN.my }, { text: BTN.contacts }]] } });
   const adminKeyboard = () => ({ reply_markup: { resize_keyboard: true, is_persistent: true,
-    keyboard: [[{ text: BTN.panel }], [{ text: BTN.today }, { text: BTN.tomorrow }], [{ text: BTN.stop }]] } });
+    keyboard: [[{ text: BTN.panel }], [{ text: BTN.today }, { text: BTN.tomorrow }], [{ text: BTN.report }, { text: BTN.stop }]] } });
   const keyboardFor = chat => store.tgAdmins().includes(chat) ? adminKeyboard() : clientKeyboard();
   // Кнопка мини-приложения работает только с HTTPS-адресом
   const bookButton = () => webAppUrl ? { reply_markup: { inline_keyboard: [[{ text: '📅 Записаться', web_app: { url: webAppUrl } }]] } } : {};
@@ -236,6 +238,26 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
       `<b>${V.minToTime(b.start)}</b> ${who(b)}${b.status === 'arrived' ? ' ✅' : b.confirmed ? ' 👍' : ''}\n${esc(b.items.map(x => x.title).join(', '))} · R${b.radius}`).join('\n\n'), adminKeyboard());
   }
 
+  // Итоги последних 7 дней в сравнении с предыдущими 7
+  function weekReport(chat) {
+    const today = B.nowLocal(cfg()).date;
+    const r = buildReport(store, tz.addDays(today, -6), today);
+    const t = r.totals, p = r.previous;
+    const diff = (a, b) => !b ? '' : ` (${a >= b ? '+' : ''}${Math.round((a - b) / b * 100)}%)`;
+    const top = r.services.slice(0, 3).map(s => `• ${esc(s.title)} — ${s.count} шт., ${rub(s.revenue)}`).join('\n');
+    return send(chat,
+      `📊 <b>Итоги за 7 дней</b> (${niceDate(r.from)} — ${niceDate(r.to)})\n\n` +
+      `Выручка: <b>${rub(t.revenue)}</b>${diff(t.revenue, p.revenue)}\n` +
+      `Записей: ${t.bookings}${diff(t.bookings, p.bookings)}, приехали ${t.arrived}\n` +
+      `Средний чек: ${rub(t.avgCheck)}\n` +
+      `Не приехали: ${t.noshow} (${t.noshowRate}%) · отменили: ${t.cancelled}\n` +
+      `Клиентов: ${t.clients}, из них новых ${t.newClients}\n` +
+      (t.avgRating ? `Оценка: ${t.avgRating}★ (${t.ratings})\n` : '') +
+      (top ? `\n<b>Популярные услуги</b>\n${top}` : '') +
+      (r.hasSamples ? '\n\n<i>В цифрах есть тестовые записи.</i>' : '') +
+      (adminUrl ? '\n\nПодробнее — во вкладке «Отчёты» в админке.' : ''), adminKeyboard());
+  }
+
   // Сообщения администратора: только его кнопки и команды
   function onAdminMessage(chat, text) {
     if (text === '/stop' || text === BTN.stop) {
@@ -246,6 +268,7 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     }
     if (text === '/today' || text === BTN.today) return daySchedule(chat, 0);
     if (text === '/tomorrow' || text === BTN.tomorrow) return daySchedule(chat, 1);
+    if (text === '/report' || text === BTN.report) return weekReport(chat);
     if (text === '/panel' || text === BTN.panel) {
       if (adminUrl) return send(chat, 'Админка откроется прямо в Telegram:', panelButton());
       return send(chat, 'Чтобы админка открывалась из Telegram, серверу нужен HTTPS-адрес (PUBLIC_URL в .env). Пока откройте её в браузере на компьютере: /admin', adminKeyboard());

@@ -45,6 +45,10 @@ const MIGRATIONS = [
   CREATE TABLE sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
   CREATE TABLE tg_admins (chat_id INTEGER PRIMARY KEY, added TEXT NOT NULL);
   CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `,
+  // 2 — пометка тестовых записей (для показа), их можно удалить одной кнопкой
+  `
+  ALTER TABLE bookings ADD COLUMN sample INTEGER NOT NULL DEFAULT 0;
   `
 ];
 
@@ -69,7 +73,7 @@ function rowToBooking(r) {
     items: JSON.parse(r.items), radius: r.radius, total: r.total, name: r.name, phone: r.phone,
     source: r.source, status: r.status, confirmed: !!r.confirmed, cancelledBy: r.cancelled_by,
     tgChatId: r.tg_chat_id, reminded: !!r.reminded, reviewDue: r.review_due, reviewState: r.review_state,
-    rating: r.rating, feedback: r.feedback, consentAt: r.consent_at, created: r.created, updated: r.updated
+    rating: r.rating, feedback: r.feedback, consentAt: r.consent_at, sample: !!r.sample, created: r.created, updated: r.updated
   };
 }
 
@@ -135,7 +139,7 @@ function createStore(db) {
       const map = { date: 'date', start: 'start', dur: 'dur', items: 'items', radius: 'radius', total: 'total',
         name: 'name', phone: 'phone', status: 'status', confirmed: 'confirmed', cancelledBy: 'cancelled_by',
         tgChatId: 'tg_chat_id', reminded: 'reminded', reviewDue: 'review_due', reviewState: 'review_state',
-        rating: 'rating', feedback: 'feedback' };
+        rating: 'rating', feedback: 'feedback', sample: 'sample', source: 'source' };
       const keys = Object.keys(fields).filter(k => map[k]);
       if (!keys.length) return store.getBooking(id);
       const vals = keys.map(k => {
@@ -158,6 +162,14 @@ function createStore(db) {
     awaitingFeedback(chatId) {
       return rowToBooking(q("SELECT * FROM bookings WHERE tg_chat_id = ? AND review_state = 'awaiting_text' ORDER BY updated DESC LIMIT 1").get(chatId));
     },
+    // Первая запись каждого телефона — чтобы отличать новых клиентов от постоянных
+    firstVisits(phones) {
+      if (!phones.length) return {};
+      const rows = q(`SELECT phone, MIN(date) first FROM bookings WHERE status != 'cancelled' AND phone IN (${phones.map(() => '?').join(',')}) GROUP BY phone`).all(...phones);
+      return Object.fromEntries(rows.map(r => [r.phone, r.first]));
+    },
+    countSamples() { return q('SELECT COUNT(*) n FROM bookings WHERE sample = 1').get().n; },
+    deleteSamples() { return q('DELETE FROM bookings WHERE sample = 1').run().changes; },
     clientStats(phone) {
       const r = q(`SELECT COUNT(*) total,
           SUM(status = 'arrived') arrived, SUM(status = 'noshow') noshow, SUM(status = 'cancelled') cancelled

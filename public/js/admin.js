@@ -45,7 +45,8 @@
   function openTab(tab) {
     S.tab = tab;
     document.querySelectorAll('.tab[data-tab]').forEach(t => t.classList.toggle('on', t.dataset.tab === tab));
-    ['day', 'week', 'search', 'settings'].forEach(x => { $('tab-' + x).hidden = x !== tab; });
+    ['day', 'week', 'search', 'report', 'settings'].forEach(x => { $('tab-' + x).hidden = x !== tab; });
+    if (tab === 'report') loadReport();
     if (tab === 'day') loadDay();
     if (tab === 'week') loadWeek();
     if (tab === 'settings') loadSettings();
@@ -61,7 +62,8 @@
       b.status === 'cancelled' ? '<span class="tag">' + (b.cancelledBy === 'admin' ? 'отменена' : 'отменил клиент') + '</span>' : '',
       c.arrived > 0 ? '<span class="tag">визитов: ' + c.arrived + '</span>' : '<span class="tag">новый клиент</span>',
       c.noshow > 0 ? '<span class="tag warn">неявок: ' + c.noshow + '</span>' : '',
-      b.rating ? '<span class="tag ' + (b.rating >= 4 ? 'good' : 'warn') + '">' + b.rating + '★</span>' : ''
+      b.rating ? '<span class="tag ' + (b.rating >= 4 ? 'good' : 'warn') + '">' + b.rating + '★</span>' : '',
+      b.sample ? '<span class="tag">тестовая</span>' : ''
     ].join('');
     const acts = !actions ? '' : b.status === 'cancelled'
       ? '<button class="b" data-act="new">Вернуть</button>'
@@ -278,6 +280,83 @@
     } catch (err) { $('kErr').textContent = err.message; }
   });
 
+  // ---------- Отчёты ----------
+  const today = () => (S.dayData && S.dayData.today) || (PUB && PUB.today) || S.day;
+  function setPeriod(p) {
+    const t = today(), d = dateParts(t);
+    let from = t, to = t;
+    if (p === '7') from = addDays(t, -6);
+    if (p === '30') from = addDays(t, -29);
+    if (p === 'month') from = d.y + '-' + U.pad(d.m) + '-01';
+    if (p === 'prev') {
+      const first = d.y + '-' + U.pad(d.m) + '-01';
+      to = addDays(first, -1);
+      const pd = dateParts(to); from = pd.y + '-' + U.pad(pd.m) + '-01';
+    }
+    $('rFrom').value = from; $('rTo').value = to;
+    document.querySelectorAll('#rPeriods .chip').forEach(c => c.classList.toggle('on', c.dataset.p === p));
+  }
+  $('rPeriods').addEventListener('click', e => { const c = e.target.closest('[data-p]'); if (!c) return; setPeriod(c.dataset.p); loadReport(); });
+  ['rFrom', 'rTo'].forEach(id => $(id).addEventListener('change', () => {
+    document.querySelectorAll('#rPeriods .chip').forEach(c => c.classList.remove('on')); loadReport();
+  }));
+  const delta = (now, prev, invert) => {
+    if (!prev) return '';
+    const p = Math.round((now - prev) / prev * 100);
+    if (!p) return '<span class="d">0%</span>';
+    const good = invert ? p < 0 : p > 0;
+    return '<span class="d ' + (good ? 'up' : 'down') + '">' + (p > 0 ? '+' : '') + p + '%</span>';
+  };
+  const hbar = (label, value, max, text) => '<div class="hb"><span>' + label + '</span><span class="bar"><i style="width:' + (max ? Math.round(value / max * 100) : 0) + '%"></i></span><span class="v">' + text + '</span></div>';
+  async function loadReport() {
+    if (!$('rFrom').value) setPeriod('30');
+    let r; try { r = await api('/api/admin/report?from=' + $('rFrom').value + '&to=' + $('rTo').value); } catch (e) { toast(e.message); return; }
+    const t = r.totals, p = r.previous;
+    $('rSample').hidden = !r.hasSamples;
+    $('rCompare').textContent = 'Сравнение с периодом ' + niceDate(p.from) + ' — ' + niceDate(p.to);
+    $('rKpis').innerHTML =
+      '<div class="kpi"><span>Выручка</span><b>' + rub(t.revenue) + delta(t.revenue, p.revenue) + '</b></div>' +
+      '<div class="kpi"><span>Записей</span><b>' + t.bookings + delta(t.bookings, p.bookings) + '</b></div>' +
+      '<div class="kpi"><span>Средний чек</span><b>' + rub(t.avgCheck) + delta(t.avgCheck, p.avgCheck) + '</b></div>' +
+      '<div class="kpi"><span>Не приехали</span><b>' + t.noshowRate + '%' + delta(t.noshowRate, p.noshowRate, true) + '</b><span>' + t.noshow + ' из ' + (t.arrived + t.noshow) + '</span></div>' +
+      '<div class="kpi"><span>Отменили</span><b>' + t.cancelled + delta(t.cancelled, p.cancelled, true) + '</b></div>' +
+      '<div class="kpi"><span>Средняя оценка</span><b>' + (t.avgRating ? t.avgRating + ' ★' : '—') + '</b><span>' + (t.ratings ? 'оценок: ' + t.ratings : 'оценок пока нет') + '</span></div>';
+    const maxDay = Math.max(1, ...r.byDay.map(d => d.revenue));
+    $('rDays').innerHTML = r.byDay.map(d => '<i class="' + (d.revenue ? '' : 'z') + '" style="height:' + Math.max(2, Math.round(d.revenue / maxDay * 100)) + '%" title="' + niceDate(d.date) + ': ' + rub(d.revenue) + ', записей ' + d.bookings + '"></i>').join('');
+    const n = r.byDay.length, ticks = Math.min(window.innerWidth < 500 ? 3 : 5, n);
+    $('rDayTicks').innerHTML = Array.from({ length: ticks }, (_, i) => '<span>' + niceDate(r.byDay[Math.round(i * (n - 1) / Math.max(1, ticks - 1))].date) + '</span>').join('');
+    const maxRev = Math.max(1, ...r.services.map(s => s.revenue));
+    $('rServices').innerHTML = r.services.length ? r.services.map(s => hbar(esc(s.title), s.revenue, maxRev, rub(s.revenue) + ' · ' + s.count + ' шт.')).join('') : '<p class="mute">Нет данных</p>';
+    const src = [['Сайт', r.sources.online], ['Telegram', r.sources.telegram], ['По телефону', r.sources.phone]];
+    const totalSrc = src.reduce((a, x) => a + x[1], 0);
+    $('rSources').innerHTML = src.map(([l, v]) => hbar(l, v, totalSrc, v + (totalSrc ? ' · ' + Math.round(v / totalSrc * 100) + '%' : ''))).join('');
+    $('rClients').innerHTML = hbar('Новые', t.newClients, t.clients, String(t.newClients)) + hbar('Постоянные', t.returningClients, t.clients, String(t.returningClients));
+    const order = [1, 2, 3, 4, 5, 6, 0], maxW = Math.max(1, ...r.weekday);
+    $('rWeek').innerHTML = order.map(dw => '<div title="' + U.DOW_LONG[dw] + ': ' + r.weekday[dw] + '"><i style="height:' + Math.round(r.weekday[dw] / maxW * 100) + '%"></i><span>' + U.DOW[dw] + '</span></div>').join('');
+    let h0 = r.hours.findIndex(x => x > 0), h1 = 23 - [...r.hours].reverse().findIndex(x => x > 0);
+    if (h0 < 0) { h0 = 9; h1 = 20; }
+    const maxH = Math.max(1, ...r.hours);
+    $('rHours').innerHTML = r.hours.slice(h0, h1 + 1).map((v, i) => '<div title="' + U.pad(h0 + i) + ':00 — ' + v + '"><i style="height:' + Math.round(v / maxH * 100) + '%"></i><span>' + ((h0 + i) % 2 ? '' : h0 + i) + '</span></div>').join('');
+    $('rFeedback').innerHTML = r.feedback.length ? r.feedback.map(f => '<div class="fb"><b>' + f.rating + '★</b> ' + esc(f.name) + ', ' + niceDate(f.date) + '<br><span class="mute">«' + esc(f.text) + '»</span></div>').join('') : '<p class="mute" style="margin:0">Замечаний нет — или клиенты пока не оставляли отзывов.</p>';
+  }
+
+  // ---------- Тестовые записи ----------
+  $('sampleAdd').addEventListener('click', async () => {
+    $('sampleErr').textContent = ''; $('sampleOk').textContent = ''; $('sampleAdd').disabled = true;
+    try { const r = await api('/api/admin/samples', { method: 'POST', body: {} }); $('sampleOk').textContent = 'Добавлено записей: ' + r.added + '. Загляните в «День», «Неделю» и «Отчёты».'; }
+    catch (e) { $('sampleErr').textContent = e.message; }
+    $('sampleAdd').disabled = false; loadSettings();
+  });
+  $('sampleDel').addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'Точно удалить все тестовые?'; return; }
+    btn.dataset.confirm = ''; btn.textContent = 'Удалить тестовые записи';
+    $('sampleErr').textContent = ''; $('sampleOk').textContent = '';
+    try { const r = await api('/api/admin/samples', { method: 'DELETE' }); $('sampleOk').textContent = 'Удалено тестовых записей: ' + r.removed + '. Настоящие записи остались.'; }
+    catch (err) { $('sampleErr').textContent = err.message; }
+    loadSettings();
+  });
+
   // ---------- Настройки ----------
   const HOURS_DOW = [1, 2, 3, 4, 5, 6, 0];
   function timeOptions(step, sel, from, to) { let s = ''; for (let m = from; m <= to; m += step) s += '<option' + (hm(m) === sel ? ' selected' : '') + '>' + hm(m) + '</option>'; return s; }
@@ -301,6 +380,11 @@
     if (!$('eFrom').value) { $('eFrom').value = addDays(today, -30); $('eTo').value = today; }
     updateExport();
     $('pwForm').hidden = !!c.demo;
+    $('sampleCard').hidden = !!c.demo;
+    $('sampleInfo').textContent = c.samples
+      ? 'Сейчас в базе тестовых записей: ' + c.samples + '. Перед реальной работой удалите их — иначе они займут время, на которое могли бы записаться клиенты.'
+      : 'Добавляют историю за два месяца и записи на неделю вперёд — чтобы расписание и отчёты не были пустыми на показе. Ваши настоящие записи не трогаются.';
+    $('sampleAdd').disabled = c.samples > 0; $('sampleDel').disabled = !c.samples;
     if (c.demo) $('bizOk').textContent = 'В демо-версии настройки только для просмотра';
   }
   function renderHours(hours, step) {

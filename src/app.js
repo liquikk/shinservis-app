@@ -12,6 +12,7 @@ const { createAuth, rateLimiter } = require('./auth');
 const { createBot, verifyInitData } = require('./telegram');
 const { HttpError, sendJson, readJson, parseCookies, serveStatic, notFound } = require('./http');
 const demo = require('./demo');
+const { buildReport, daysBetween } = require('./report');
 
 const ROOT = path.join(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -202,10 +203,32 @@ function createApp(opts = {}) {
     return { ok: true };
   }, { admin: true });
 
+  // ----- Отчёты -----
+  on('GET', '/api/admin/report', ({ query }) => {
+    const from = needDate(query.get('from')), to = needDate(query.get('to'));
+    if (to < from) throw new HttpError(400, 'Дата «по» раньше даты «с»');
+    if (daysBetween(from, to) > 366) throw new HttpError(400, 'Период — не больше года');
+    return buildReport(store, from, to);
+  }, { admin: true });
+
+  // ----- Тестовые записи для показа -----
+  on('POST', '/api/admin/samples', () => {
+    if (isDemo) throw new HttpError(403, 'В демо-версии тестовые записи уже есть');
+    if (store.countSamples()) throw new HttpError(409, 'Тестовые записи уже добавлены');
+    const added = demo.addSamples(store);
+    log.info(`Добавлены тестовые записи: ${added}`);
+    return { added };
+  }, { admin: true });
+  on('DELETE', '/api/admin/samples', () => {
+    const removed = store.deleteSamples();
+    log.info(`Удалены тестовые записи: ${removed}`);
+    return { removed };
+  }, { admin: true });
+
   // ----- Настройки -----
   on('GET', '/api/admin/settings', () => {
     const c = B.getConfig(store, { allServices: true });
-    return { ...c, telegram: bot ? { username: bot.username, online: bot.online, admins: store.tgAdmins().length, queued: store.outboxSize() } : null, demo: isDemo };
+    return { ...c, telegram: bot ? { username: bot.username, online: bot.online, admins: store.tgAdmins().length, queued: store.outboxSize() } : null, demo: isDemo, samples: store.countSamples() };
   }, { admin: true });
   const demoReadOnly = () => { if (isDemo) throw new HttpError(403, 'В демо-версии настройки только для просмотра'); };
   on('PUT', '/api/admin/settings', ({ body }) => {

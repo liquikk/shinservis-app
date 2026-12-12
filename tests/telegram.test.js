@@ -156,11 +156,11 @@ test('меню бота: кнопки клиента, «Мои записи» с
   const out = sent.filter(m => m.chat_id === 700);
   assert.ok(sent.some(m => m.method === 'deleteMessage' && m.chat_id === 700 && m.message_id === 42), 'пароль удалён');
   const cmds = sent.filter(m => m.method === 'setMyCommands' && m.scope?.chat_id === 700).at(-1).commands.map(c => c.command);
-  assert.deepEqual(cmds, ['panel', 'today', 'tomorrow', 'stop'], 'команды только администратора');
+  assert.deepEqual(cmds, ['panel', 'today', 'tomorrow', 'report', 'stop'], 'команды только администратора');
   const menu = sent.filter(m => m.method === 'setChatMenuButton' && m.chat_id === 700).at(-1);
   assert.equal(menu.menu_button.web_app.url, 'https://example.ru/admin', 'кнопка меню открывает админку');
   const kb = out.find(m => m.reply_markup?.keyboard).reply_markup.keyboard.flat().map(b => b.text);
-  assert.deepEqual(kb, ['🛠 Админка', '📋 Сегодня', '📋 Завтра', '🔕 Отключить уведомления'], 'клавиатура без клиентских кнопок');
+  assert.deepEqual(kb, ['🛠 Админка', '📋 Сегодня', '📋 Завтра', '📊 Отчёт', '🔕 Отключить уведомления'], 'клавиатура без клиентских кнопок');
   assert.equal(out.at(-1).reply_markup.inline_keyboard[0][0].web_app.url, 'https://example.ru/admin');
 
   // Клиентские команды у администратора не работают — показывается его меню
@@ -174,6 +174,8 @@ test('меню бота: кнопки клиента, «Мои записи» с
   assert.equal(sent.filter(m => m.chat_id === 700).at(-1).reply_markup.inline_keyboard[0][0].web_app.url, 'https://example.ru/admin');
   await msg(700, '📋 Завтра'); await flush();
   assert.match(texts(700).at(-1), /📋|записей нет/);
+  await msg(700, '📊 Отчёт'); await flush();
+  assert.match(texts(700).at(-1), /Итоги за 7 дней[\s\S]*Выручка/);
 
   // Вход в админку из Telegram: только подключённый администратор и только с настоящей подписью
   const login = async initData => fetch(base + '/api/admin/tg-login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' }, body: JSON.stringify({ initData }) });

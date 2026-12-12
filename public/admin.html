@@ -120,6 +120,36 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .toast button{background:none;border:0;color:#a06e00;font-weight:700;cursor:pointer}
 .offline{background:#5a2018;color:#ffd9d3;border-radius:10px;padding:8px 12px;margin:12px 0 0;font-size:14px}
 
+/* Отчёты */
+.periods{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.chip{min-height:38px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer;white-space:nowrap}
+.chip.on{background:var(--acc);border-color:var(--acc);color:var(--acc-ink);font-weight:700}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px}
+@media(max-width:700px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi{background:var(--card);border-radius:12px;padding:12px 14px}
+.kpi b{display:block;font-size:24px;line-height:1.2;white-space:nowrap}
+.kpi span{color:var(--mute);font-size:13px}
+.kpi .d{font-size:13px;font-weight:600;margin-left:4px}
+.d.up{color:var(--ok)}.d.down{color:var(--err)}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:800px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.days{display:flex;align-items:flex-end;gap:2px;height:150px;margin-top:8px}
+.days i{flex:1;background:var(--acc);border-radius:3px 3px 0 0;min-height:2px;opacity:.9}
+.days i.z{background:var(--card2)}
+.dticks{display:flex;justify-content:space-between;color:var(--mute);font-size:12px;margin-top:4px}
+.hb{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,2fr) 150px;gap:8px;align-items:center;padding:5px 0;font-size:14px}
+@media(max-width:500px){.hb{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 112px}}
+.hb .bar{height:10px;border-radius:5px;background:var(--card2);overflow:hidden}
+.hb .bar i{display:block;height:100%;background:var(--acc);border-radius:5px}
+.hb .v{white-space:nowrap;text-align:right;color:var(--mute);font-size:13px}
+.cols{display:flex;align-items:flex-end;gap:6px;height:110px;margin-top:8px}
+.cols div{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end}
+.cols i{width:100%;background:var(--blue);border-radius:4px 4px 0 0;min-height:2px}
+.cols span{font-size:12px;color:var(--mute);height:16px;line-height:16px}
+.fb{border-top:1px solid var(--line);padding:8px 0;font-size:14px}
+.fb:first-child{border-top:0}
+.note{background:#3a3214;color:#ffe9a6;border-radius:10px;padding:8px 12px;font-size:14px;margin-top:12px}
+
 /* Вход */
 .login{max-width:380px;margin:12vh auto;padding:24px;background:var(--card);border-radius:16px}
 </style>
@@ -142,6 +172,7 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
       <button class="tab on" data-tab="day">День</button>
       <button class="tab" data-tab="week">Неделя</button>
       <button class="tab" data-tab="search">Клиенты</button>
+      <button class="tab" data-tab="report">Отчёты</button>
       <button class="tab" data-tab="settings">Настройки</button>
       <a class="tab" href="/" target="_blank" style="display:flex;align-items:center;text-decoration:none">Запись ↗</a>
       <button class="tab" id="logout">Выйти</button>
@@ -190,6 +221,38 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
     <div class="list" id="results"></div>
   </section>
 
+  <!-- Отчёты -->
+  <section id="tab-report" hidden>
+    <div class="bar">
+      <div class="periods" id="rPeriods">
+        <button class="chip" data-p="7">7 дней</button>
+        <button class="chip on" data-p="30">30 дней</button>
+        <button class="chip" data-p="month">Этот месяц</button>
+        <button class="chip" data-p="prev">Прошлый месяц</button>
+      </div>
+      <span class="sp"></span>
+      <span style="display:flex;gap:6px;align-items:center;flex-wrap:nowrap">
+        <input class="field" type="date" id="rFrom" style="width:auto" aria-label="С">
+        <span class="mute">—</span>
+        <input class="field" type="date" id="rTo" style="width:auto" aria-label="По">
+      </span>
+    </div>
+    <p class="note" id="rSample" hidden>В отчёте есть тестовые записи для показа. Перед реальной работой удалите их в «Настройках».</p>
+    <p class="mute small" id="rCompare"></p>
+    <div class="kpis" id="rKpis"></div>
+    <div class="card"><h3>Выручка по дням</h3><p class="mute small" style="margin:0">Только визиты, где клиент приехал</p><div class="days" id="rDays"></div><div class="dticks" id="rDayTicks"></div></div>
+    <div class="grid2">
+      <div class="card"><h3>Услуги</h3><div id="rServices"></div></div>
+      <div class="card"><h3>Откуда записи</h3><div id="rSources"></div>
+        <h3 style="margin-top:16px">Клиенты</h3><div id="rClients"></div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Загрузка по дням недели</h3><div class="cols" id="rWeek"></div></div>
+      <div class="card"><h3>Загрузка по часам</h3><div class="cols" id="rHours"></div></div>
+    </div>
+    <div class="card"><h3>Отзывы с замечаниями</h3><div id="rFeedback"></div></div>
+  </section>
+
   <!-- Настройки -->
   <section id="tab-settings" hidden>
     <form class="card" id="bizForm">
@@ -225,6 +288,16 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
       <p class="mute small">Пустая цена — услуга для этого радиуса недоступна. Цены в старых записях не меняются.</p>
       <div id="services"></div>
       <button class="b" id="addService" style="margin-top:12px">+ Добавить услугу</button>
+    </div>
+
+    <div class="card" id="sampleCard">
+      <h3>Тестовые записи для показа</h3>
+      <p class="mute small" id="sampleInfo">Добавляют историю за два месяца и записи на неделю вперёд — чтобы расписание и отчёты не были пустыми на показе. Ваши настоящие записи не трогаются.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button class="b" id="sampleAdd">Добавить тестовые записи</button>
+        <button class="b" id="sampleDel">Удалить тестовые записи</button>
+      </div>
+      <p class="err" id="sampleErr"></p><p class="okmsg" id="sampleOk"></p>
     </div>
 
     <div class="card">
