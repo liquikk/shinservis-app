@@ -464,10 +464,10 @@
     $('sHours').innerHTML = '<span class="mute small">День</span><span class="mute small">Открытие</span><span class="mute small">Закрытие</span><span class="mute small"></span>' +
       HOURS_DOW.map(dow => {
         const h = hours[dow];
-        return '<span>' + DOW_LONG[dow] + '</span>' +
+        return '<span><span class="dl">' + DOW_LONG[dow] + '</span><span class="ds" title="' + DOW_LONG[dow] + '">' + DOW[dow] + '</span></span>' +
           '<select class="field" data-h="open" data-dow="' + dow + '"' + (h.off ? ' disabled' : '') + '>' + timeOptions(step, h.open, 0, 1440 - step) + '</select>' +
           '<select class="field" data-h="close" data-dow="' + dow + '"' + (h.off ? ' disabled' : '') + '>' + timeOptions(step, h.close, step, 1440) + '</select>' +
-          '<label><input type="checkbox" data-h="off" data-dow="' + dow + '"' + (h.off ? ' checked' : '') + '> выходной</label>';
+          '<label><input type="checkbox" data-h="off" data-dow="' + dow + '"' + (h.off ? ' checked' : '') + ' aria-label="' + DOW_LONG[dow] + ' — выходной"><span class="dl">выходной</span><span class="ds">вых.</span></label>';
       }).join('');
   }
   $('sHours').addEventListener('change', e => {

@@ -72,6 +72,8 @@ label{display:block;font-size:14px;color:var(--mute);margin:14px 0 4px}
 html.tg-full .bar{padding-bottom:calc(16px + max(env(safe-area-inset-bottom), var(--tg-safe-area-inset-bottom, 0px)))}
 /* Полноэкранный режим в Telegram: сверху кнопки «Закрыть» и меню Telegram, снизу — полоска жестов */
 html.tg-full body{padding-top:calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))}
+html.tg-full body::before{content:'';position:fixed;top:0;left:0;right:0;z-index:5;background:var(--bg);
+  height:calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))}
 
 .bar .in{max-width:560px;margin:0 auto;display:flex;gap:8px}
 .btn{flex:1;min-height:54px;border:0;border-radius:14px;background:var(--acc);color:var(--acc-ink);font-weight:700;font-size:17px;cursor:pointer}
