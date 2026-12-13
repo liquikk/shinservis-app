@@ -44,11 +44,29 @@ function readJson(req, limit = 20000) {
   });
 }
 
+// Тело запроса как есть (для загрузки фото). Тип — только image/*: обычная форма с чужого сайта
+// так отправить не может, а браузер перед таким запросом с другого сайта спросит разрешение (и не получит его)
+function readRaw(req, limit = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const type = String(req.headers['content-type'] || '');
+    if (!/^image\/(jpeg|png|webp)$/.test(type)) return reject(new HttpError(415, 'Ожидается фото JPG, PNG или WEBP'));
+    if (Number(req.headers['content-length']) > limit) { reject(new HttpError(413, `Файл больше ${Math.round(limit / 1048576)} МБ`)); return req.resume(); }
+    let size = 0; const chunks = [];
+    req.on('data', c => {
+      size += c.length;
+      if (size > limit) { reject(new HttpError(413, `Файл больше ${Math.round(limit / 1048576)} МБ`)); req.destroy(); }
+      else chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 function parseCookies(req) {
   const out = {};
   for (const part of String(req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) { try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch { /* испорченная cookie — пропускаем */ } }
   }
   return out;
 }
@@ -56,7 +74,7 @@ function parseCookies(req) {
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8'
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.jfif': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8'
 };
 
 function serveStatic(res, root, pathname) {
@@ -81,4 +99,4 @@ function notFound(res) {
   res.end('Не найдено');
 }
 
-module.exports = { HttpError, sendJson, readJson, parseCookies, serveStatic, notFound, SECURITY_HEADERS };
+module.exports = { HttpError, sendJson, readJson, readRaw, parseCookies, serveStatic, notFound, SECURITY_HEADERS };

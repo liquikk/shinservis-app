@@ -37,9 +37,11 @@ function buildReport(store, from, to) {
   const previous = summarize(store, store.bookingsBetween(prevFrom, prevTo));
 
   // Новые и постоянные клиенты: новый — тот, чья первая запись попала в этот период
-  const phones = [...new Set(list.filter(b => b.status !== 'cancelled').map(b => b.phone))];
+  const phones = [...new Set(list.filter(b => b.status !== 'cancelled' && b.phone).map(b => b.phone))];
   const first = store.firstVisits(phones);
-  const newClients = phones.filter(p => first[p] >= from).length;
+  // Клиенты без записи, не оставившие телефон, — каждый считается новым
+  const anonymous = list.filter(b => b.status !== 'cancelled' && !b.phone).length;
+  const newClients = phones.filter(p => first[p] >= from).length + anonymous;
 
   // Услуги: сколько раз заказали и сколько принесли (только приехавшие)
   const services = {};
@@ -52,7 +54,7 @@ function buildReport(store, from, to) {
     }
   }
 
-  const sources = { online: 0, telegram: 0, phone: 0 };
+  const sources = { online: 0, telegram: 0, phone: 0, walkin: 0 };
   const weekday = Array(7).fill(0), hours = Array(24).fill(0);
   const byDay = {};
   for (let i = 0; i < len; i++) { const d = tz.addDays(from, i); byDay[d] = { date: d, bookings: 0, revenue: 0 }; }
@@ -71,7 +73,7 @@ function buildReport(store, from, to) {
 
   return {
     from, to, days: len, previous: { from: prevFrom, to: prevTo, ...previous },
-    totals: { ...totals, clients: phones.length, newClients, returningClients: phones.length - newClients },
+    totals: { ...totals, clients: phones.length + anonymous, newClients, returningClients: phones.length + anonymous - newClients },
     services: Object.values(services).sort((a, b) => b.revenue - a.revenue || b.count - a.count),
     sources, weekday, hours, byDay: Object.values(byDay), feedback,
     hasSamples: list.some(b => b.sample)

@@ -3,7 +3,7 @@
   'use strict';
   const { $, esc, rub, hm, niceDate, dateParts, addDays, DOW, DOW_LONG, MON } = U;
   const STATUS = { new: 'ожидается', arrived: 'приехал', noshow: 'не приехал', cancelled: 'отменена' };
-  const SOURCE = { online: 'онлайн', telegram: 'Telegram', phone: 'по телефону' };
+  const SOURCE = { online: 'онлайн', telegram: 'Telegram', phone: 'по телефону', walkin: 'без записи' };
 
   // Все запросы: при 401 показываем вход
   async function api(url, opts) {
@@ -63,11 +63,12 @@
   }
   function recHtml(b, { withDate = false, actions = true } = {}) {
     const c = b.client || {};
+    const anon = !b.client; // клиент без записи, телефон не оставил
     const tags = [
-      '<span class="tag">' + (SOURCE[b.source] || b.source) + '</span>',
+      b.source === 'walkin' && b.name === 'Без записи' ? '' : '<span class="tag">' + (SOURCE[b.source] || b.source) + '</span>',
       b.confirmed && b.status === 'new' ? '<span class="tag good">подтвердил 👍</span>' : '',
       b.status === 'cancelled' ? '<span class="tag">' + (b.cancelledBy === 'admin' ? 'отменена' : 'отменил клиент') + '</span>' : '',
-      c.arrived > 0 ? '<span class="tag">визитов: ' + c.arrived + '</span>'
+      anon ? '' : c.arrived > 0 ? '<span class="tag">визитов: ' + c.arrived + '</span>'
         : c.total > 1 ? '<span class="tag">записей: ' + c.total + ', ещё не приезжал</span>' : '<span class="tag">новый клиент</span>',
       // На этот номер записывались под другими именами — администратору стоит уточнить при звонке
       (c.names || []).length > 1 ? '<span class="tag warn" title="С этого номера записывались: ' + esc(c.names.join(', ')) + '">на номере имена: ' + esc(c.names.join(', ')) + '</span>' : '',
@@ -85,7 +86,7 @@
       '<div class="t">' + hm(b.start) + '<small>' + (withDate ? niceDate(b.date) : 'до ' + hm(b.start + b.dur)) + '</small></div>' +
       '<div><div class="who">' + esc(b.name) + tags + '</div>' +
       '<div class="what">' + esc(b.items.map(x => x.title).join(', ')) + ' · R' + b.radius + ' · ' + rub(b.total) + '</div>' +
-      '<a href="tel:' + esc(b.phone) + '">' + esc(Validate.formatPhone(b.phone)) + '</a>' +
+      (b.phone ? '<a href="tel:' + esc(b.phone) + '">' + esc(Validate.formatPhone(b.phone)) + '</a>' : '<span class="mute small">телефон не указан</span>') +
       (b.feedback ? '<div class="what">💬 «' + esc(b.feedback) + '»</div>' : '') + '</div>' +
       (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
   }
@@ -228,7 +229,7 @@
     $('bRadius').innerHTML = c.radii.map(r => '<option value="' + r + '">R' + r + '</option>').join('');
     $('bRadius').value = b ? b.radius : (c.radii.includes(16) ? 16 : c.radii[0]);
     $('bDate').value = b ? b.date : S.day;
-    $('bName').value = b ? b.name : ''; $('bPhone').value = b ? Validate.formatPhone(b.phone) : '';
+    $('bName').value = b ? b.name : ''; $('bPhone').value = b && b.phone ? Validate.formatPhone(b.phone) : '';
     ['bErr', 'bNameErr', 'bPhoneErr'].forEach(id => { $(id).textContent = ''; });
     $('bName').classList.remove('bad'); $('bPhone').classList.remove('bad');
     $('bClient').innerHTML = b && b.client ? clientLine(b.client) : '';
@@ -289,7 +290,10 @@
   $('bName').addEventListener('input', e => { $('bNameErr').textContent = ''; e.target.classList.remove('bad'); });
   $('bForm').addEventListener('submit', async e => {
     e.preventDefault();
-    const name = Validate.parseName($('bName').value), phone = Validate.parsePhone($('bPhone').value);
+    // У клиента без записи имя и телефон — по желанию
+    const walk = editing && editing.source === 'walkin';
+    const optional = (v, parse) => walk && !v.trim() ? { ok: true, value: '' } : parse(v);
+    const name = optional($('bName').value, Validate.parseName), phone = optional($('bPhone').value, Validate.parsePhone);
     $('bNameErr').textContent = name.ok ? '' : name.error; $('bName').classList.toggle('bad', !name.ok);
     $('bPhoneErr').textContent = phone.ok ? '' : phone.error; $('bPhone').classList.toggle('bad', !phone.ok);
     if (!chosenServices().length) { $('bErr').textContent = 'Отметьте хотя бы одну услугу'; return; }
@@ -389,7 +393,7 @@
     $('rDayTicks').innerHTML = Array.from({ length: ticks }, (_, i) => '<span>' + niceDate(r.byDay[Math.round(i * (n - 1) / Math.max(1, ticks - 1))].date) + '</span>').join('');
     const maxRev = Math.max(1, ...r.services.map(s => s.revenue));
     $('rServices').innerHTML = r.services.length ? r.services.map(s => hbar(esc(s.title), s.revenue, maxRev, rub(s.revenue) + ' · ' + s.count + ' шт.')).join('') : '<p class="mute">Нет данных</p>';
-    const src = [['Сайт', r.sources.online], ['Telegram', r.sources.telegram], ['По телефону', r.sources.phone]];
+    const src = [['Сайт', r.sources.online], ['Telegram', r.sources.telegram], ['По телефону', r.sources.phone], ['Без записи', r.sources.walkin || 0]];
     const totalSrc = src.reduce((a, x) => a + x[1], 0);
     $('rSources').innerHTML = src.map(([l, v]) => hbar(l, v, totalSrc, v + (totalSrc ? ' · ' + Math.round(v / totalSrc * 100) + '%' : ''))).join('');
     $('rClients').innerHTML = hbar('Новые', t.newClients, t.clients, String(t.newClients)) + hbar('Постоянные', t.returningClients, t.clients, String(t.returningClients));
@@ -448,6 +452,7 @@
       : 'Добавляют историю за два месяца и записи на неделю вперёд — чтобы расписание и отчёты не были пустыми на показе. Ваши настоящие записи не трогаются.';
     $('sampleAdd').disabled = c.samples > 0; $('sampleDel').disabled = !c.samples;
     if (c.demo) $('bizOk').textContent = 'В демо-версии настройки только для просмотра';
+    loadPhotos();
   }
   function renderHours(hours, step) {
     $('sHours').innerHTML = '<span class="mute small">День</span><span class="mute small">Открытие</span><span class="mute small">Закрытие</span><span class="mute small"></span>' +
@@ -531,6 +536,149 @@
     catch (err) { f.querySelector('.err').textContent = err.message; }
   });
 
+
+  // ---------- Живая очередь: клиент без записи ----------
+  let wPick = null, wNow = 0;
+  const wChosen = () => [...$('wServices').querySelectorAll('input:checked')].map(i => i.value);
+  const waitText = min => min < 60 ? min + ' мин' : Math.floor(min / 60) + ' ч' + (min % 60 ? ' ' + min % 60 + ' мин' : '');
+  $('addWalkin').addEventListener('click', async () => {
+    const c = await cfg();
+    $('wServices').innerHTML = c.services.filter(s => s.active).map(s => '<label><input type="checkbox" value="' + esc(s.id) + '">' + esc(s.title) + '</label>').join('');
+    $('wRadius').innerHTML = c.radii.map(r => '<option value="' + r + '">R' + r + '</option>').join('');
+    $('wRadius').value = c.radii.includes(16) ? 16 : c.radii[0];
+    $('wName').value = ''; $('wPhone').value = '';
+    ['wErr', 'wNameErr', 'wPhoneErr'].forEach(id => { $(id).textContent = ''; });
+    $('wName').classList.remove('bad'); $('wPhone').classList.remove('bad');
+    await loadWalkin();
+    $('wDlg').showModal();
+  });
+  async function loadWalkin() {
+    const ids = wChosen();
+    wPick = null; $('wSave').disabled = true; $('wSave').textContent = 'Поставить';
+    if (!ids.length) { $('wSlots').innerHTML = '<span class="mute small">Сначала выберите услуги</span>'; return; }
+    let r;
+    try { r = await api('/api/admin/walkin?services=' + ids.join(',') + '&radius=' + $('wRadius').value); }
+    catch (e) { $('wSlots').innerHTML = '<span class="mute small" style="color:var(--err)">' + esc(e.message) + '</span>'; return; }
+    if (!r.starts.length) { $('wSlots').innerHTML = '<span class="mute small" style="color:var(--err)">' + esc(r.reason) + '</span>'; return; }
+    wNow = r.nowMin;
+    const label = m => m <= r.nowMin ? 'Сейчас · ' + hm(m) : hm(m) + ' · ждать ' + waitText(m - r.nowMin);
+    $('wSlots').innerHTML = r.starts.map(m => '<button type="button" class="chip" data-m="' + m + '">' + label(m) + '</button>').join('') +
+      '<span class="mute small" style="width:100%">Займёт ' + r.dur + ' мин · ' + rub(r.total) + '</span>';
+    pickWalkin(r.starts[0]);
+  }
+  function pickWalkin(m) {
+    wPick = m;
+    $('wSlots').querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', Number(b.dataset.m) === m));
+    $('wSave').disabled = false;
+    $('wSave').textContent = m <= wNow ? 'Поставить сейчас' : 'Поставить на ' + hm(m);
+  }
+  $('wSlots').addEventListener('click', e => { const b = e.target.closest('[data-m]'); if (b) pickWalkin(Number(b.dataset.m)); });
+  $('wServices').addEventListener('change', async e => { $('wErr').textContent = ''; await dropConflicts($('wServices'), e.target, t => { $('wErr').textContent = t; }); loadWalkin(); });
+  $('wRadius').addEventListener('change', () => loadWalkin());
+  $('wCancel').addEventListener('click', () => $('wDlg').close());
+  $('wPhone').addEventListener('input', e => { const v = e.target.value; if (v.length >= (e.target.dataset.prev || '').length) e.target.value = Validate.maskPhone(v); e.target.dataset.prev = e.target.value; $('wPhoneErr').textContent = ''; e.target.classList.remove('bad'); });
+  $('wName').addEventListener('input', e => { $('wNameErr').textContent = ''; e.target.classList.remove('bad'); });
+  $('wForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (wPick == null) return;
+    const nameV = $('wName').value.trim(), phoneV = $('wPhone').value.trim();
+    const name = nameV ? Validate.parseName(nameV) : { ok: true, value: '' };
+    const phone = phoneV ? Validate.parsePhone(phoneV) : { ok: true, value: '' };
+    $('wNameErr').textContent = name.ok ? '' : name.error; $('wName').classList.toggle('bad', !name.ok);
+    $('wPhoneErr').textContent = phone.ok ? '' : phone.error; $('wPhone').classList.toggle('bad', !phone.ok);
+    if (!name.ok || !phone.ok) return;
+    $('wSave').disabled = true;
+    try {
+      const b = await api('/api/admin/walkin', { method: 'POST', body: { services: wChosen(), radius: Number($('wRadius').value), name: name.value, phone: phone.value, start: wPick } });
+      $('wDlg').close();
+      toast('Клиент поставлен на ' + hm(b.start) + (b.status === 'arrived' ? ' и отмечен «приехал»' : ''));
+      S.day = b.date; if (S.tab === 'day') loadDay(); else openTab('day');
+    } catch (err) {
+      if (err.field === 'name') { $('wNameErr').textContent = err.message; $('wName').classList.add('bad'); }
+      else if (err.field === 'phone') { $('wPhoneErr').textContent = err.message; $('wPhone').classList.add('bad'); }
+      else { $('wErr').textContent = err.message; if (err.status === 409) loadWalkin(); }
+      $('wSave').disabled = false;
+    }
+  });
+
+  // ---------- Фото шиномонтажа ----------
+  let photos = null;
+  async function loadPhotos() {
+    try { photos = await api('/api/admin/photos'); } catch (e) { return; }
+    const list = photos.photos, n = list.length;
+    $('phList').innerHTML = list.map((p, i) => '<div class="ph" data-id="' + esc(p.id) + '"><img src="' + esc(p.url) + '" alt="Фото ' + (i + 1) + '" loading="lazy">' +
+      '<small>' + (i === 0 ? 'Первое на странице · ' : '') + Math.max(1, Math.round(p.size / 1024)) + ' КБ</small>' +
+      (photos.demo ? '' : '<div class="pa"><button type="button" class="b" data-mv="-1"' + (i ? '' : ' disabled') + ' aria-label="Переместить левее" title="Левее">←</button>' +
+        '<button type="button" class="b" data-mv="1"' + (i < n - 1 ? '' : ' disabled') + ' aria-label="Переместить правее" title="Правее">→</button>' +
+        '<button type="button" class="b ghost" data-del="1">Удалить</button></div>') + '</div>').join('');
+    const full = n >= photos.max;
+    $('phAddLbl').classList.toggle('dis', full || photos.demo);
+    $('phInfo').textContent = photos.demo ? 'В демо-версии фото не загружаются.'
+      : 'Показываются клиентам на странице записи, до ' + photos.max + ' штук' + (n ? ' (загружено ' + n + ')' : '') + '. Лучше всего — фасад с вывеской, въезд и рабочий пост. ' +
+        'Перед загрузкой фото уменьшаются, а данные о месте съёмки из них удаляются.' +
+        (photos.folder.length ? ' Ещё ' + photos.folder.length + ' фото лежат в папке public/img — они идут после загруженных.' : '') +
+        (full ? ' Достигнут предел — удалите лишнее, чтобы добавить новое.' : '');
+  }
+  // Уменьшаем фото в браузере: быстрее грузится у клиентов, а пересохранение убирает из файла GPS-координаты и модель телефона
+  async function shrink(file) {
+    let bmp;
+    try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+    catch (e) {
+      try { bmp = await createImageBitmap(file); }
+      catch (e2) {
+        throw new Error(/hei[cf]/i.test(file.type + file.name)
+          ? 'формат HEIC (iPhone) этот браузер не открывает. Загрузите фото прямо с iPhone или сохраните его как JPG'
+          : 'не удалось открыть — нужно фото JPG, PNG или WEBP');
+      }
+    }
+    const max = 1600, k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    if (bmp.close) bmp.close();
+    const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.85));
+    if (!blob) throw new Error('не удалось обработать фото');
+    return blob;
+  }
+  $('phFile').addEventListener('change', async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    $('phErr').textContent = ''; $('phOk').textContent = '';
+    if (!files.length) return;
+    $('phAddLbl').classList.add('dis');
+    let ok = 0;
+    for (const f of files) {
+      $('phOk').textContent = 'Загружаю ' + (ok + 1) + ' из ' + files.length + '…';
+      try {
+        const blob = await shrink(f);
+        await api('/api/admin/photos', { method: 'POST', body: blob, headers: { 'Content-Type': blob.type } });
+        ok++;
+      } catch (err) {
+        $('phErr').textContent = (files.length > 1 ? f.name + ': ' : '') + err.message;
+        if (err.status === 409 || err.status === 403) break;
+      }
+    }
+    $('phOk').textContent = ok ? 'Загружено фото: ' + ok + '. Клиенты увидят их на странице записи.' : '';
+    loadPhotos();
+  });
+  $('phList').addEventListener('click', async e => {
+    const btn = e.target.closest('button'); if (!btn || !photos) return;
+    const id = btn.closest('.ph').dataset.id;
+    $('phErr').textContent = ''; $('phOk').textContent = '';
+    try {
+      if (btn.dataset.del) {
+        if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'Точно?'; return; }
+        await api('/api/admin/photos/' + encodeURIComponent(id), { method: 'DELETE' });
+        toast('Фото удалено');
+      } else if (btn.dataset.mv) {
+        const ids = photos.photos.map(p => p.id), i = ids.indexOf(id), j = i + Number(btn.dataset.mv);
+        if (j < 0 || j >= ids.length) return;
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+        await api('/api/admin/photos/order', { method: 'PUT', body: { ids } });
+      }
+    } catch (err) { $('phErr').textContent = err.message; }
+    loadPhotos();
+  });
+
   function updateExport() { $('eLink').href = '/api/admin/export.csv?from=' + $('eFrom').value + '&to=' + $('eTo').value; }
   $('eFrom').addEventListener('change', updateExport); $('eTo').addEventListener('change', updateExport);
 
@@ -546,7 +694,7 @@
     $('login').hidden = true; $('app').hidden = false;
     openTab(S.tab);
     if (!timer) timer = setInterval(() => {
-      if (document.hidden || $('bDlg').open || $('kDlg').open) return;
+      if (document.hidden || $('bDlg').open || $('kDlg').open || $('wDlg').open) return;
       if (S.tab === 'day') loadDay(); else if (S.tab === 'week') loadWeek();
     }, 20000);
   }

@@ -39,7 +39,9 @@
   $('phone').textContent = biz.phonePretty; $('phone').href = 'tel:' + biz.phone; $('phone').hidden = false;
   $('addr').textContent = biz.address; $('addr').hidden = false;
   if (biz.mapUrl) $('addr').href = biz.mapUrl; else $('addr').removeAttribute('href');
-  (C.photos || []).forEach(src => { const img = new Image(); img.alt = 'Фото шиномонтажа'; img.loading = 'lazy'; img.onload = () => $('photos').appendChild(img); img.src = src; });
+  // Фото сразу ставим на страницу: «ленивая» картинка вне страницы в Chrome вообще не загружается.
+  // Если файл не открылся — убираем, чтобы не было пустой рамки
+  (C.photos || []).forEach(src => { const img = new Image(); img.alt = 'Фото шиномонтажа'; img.decoding = 'async'; img.onerror = () => img.remove(); img.src = src; $('photos').appendChild(img); });
 
   // ---------- Состояние ----------
   const tgName = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? [tg.initDataUnsafe.user.first_name, tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ') : '';

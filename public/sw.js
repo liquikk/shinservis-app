@@ -1,6 +1,6 @@
 // Сервис-воркер: страница открывается быстро и без сети показывает понятное сообщение.
 // Запросы к /api никогда не кэшируются — расписание всегда свежее.
-const CACHE = 'shinomontazh-v1';
+const CACHE = 'shinomontazh-v2';
 const SHELL = ['/', '/js/validate.js', '/js/common.js', '/js/client.js', '/icons/icon.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

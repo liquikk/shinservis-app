@@ -13,7 +13,7 @@ try {
 if (process.argv.includes('--demo')) process.env.DEMO = '1';
 
 const os = require('node:os');
-const { createApp } = require('./src/app');
+const { createApp, photoReport } = require('./src/app');
 
 const stamp = () => new Date().toLocaleString('ru-RU', { timeZone: 'Asia/Irkutsk' });
 const log = {
@@ -36,8 +36,17 @@ app.start().then(port => {
       : '  Мини-приложение в Telegram выключено: укажите в .env PUBLIC_URL=https://… (см. README, «Мини-приложение на своём компьютере»)');
   }
   else console.log('  Telegram-бот выключен: добавьте BOT_TOKEN в файл .env');
+  const ph = photoReport(), inDb = app.store.listPhotos().length;
+  if (inDb || ph.shown.length) console.log(`  Фото на странице записи: загружено в админке — ${inDb}` + (ph.shown.length ? `, из папки public/img — ${ph.shown.length} (${ph.shown.join(', ')})` : ''));
+  else console.log('  Фото нет — загрузите их в админке: «Настройки» → «Фото шиномонтажа»');
+    if (ph.skipped.length) console.log(`  Пропущены (формат не подходит, нужен jpg/png/webp): ${ph.skipped.join(', ')}`);
   console.log('\nОстановить: Ctrl + C\n');
 });
+
+// Непредвиденная ошибка не должна молча ронять сервер: пишем в лог.
+// После uncaughtException состояние может быть испорчено — выходим, хостинг перезапустит сайт.
+process.on('unhandledRejection', e => log.error('Необработанная ошибка:', e));
+process.on('uncaughtException', e => { log.error('Критическая ошибка, перезапуск:', e); process.exit(1); });
 
 const shutdown = () => { console.log('\nОстанавливаю…'); app.stop().finally(() => process.exit(0)); };
 process.on('SIGINT', shutdown);

@@ -32,9 +32,24 @@ function createAuth(store, { initialPassword }) {
     store.setSetting('admin', hashPassword(pass));
   }
 
+  // Общий счётчик неудачных попыток (сайт + команда /admin в боте): даже с тысячи адресов
+  // подобрать пароль не выйдет — после 30 ошибок за 15 минут вход по паролю на время закрывается
+  let fails = [], lockedUntil = 0;
+  const FAIL_LIMIT = 30, FAIL_WINDOW = 15 * 60000;
   return {
     generatedPassword: generated,
-    check: password => checkPassword(password, store.getSetting('admin')),
+    locked: () => Date.now() < lockedUntil,
+    check(password) {
+      if (Date.now() < lockedUntil) return false;
+      if (typeof password !== 'string' || password.length > 200) password = '';
+      const ok = checkPassword(password, store.getSetting('admin'));
+      if (!ok) {
+        const t = Date.now();
+        fails = fails.filter(x => x > t - FAIL_WINDOW); fails.push(t);
+        if (fails.length >= FAIL_LIMIT) { lockedUntil = t + FAIL_WINDOW; fails = []; }
+      }
+      return ok;
+    },
     setPassword(password) {
       const err = validatePassword(password);
       if (err) return err;

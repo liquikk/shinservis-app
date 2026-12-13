@@ -21,7 +21,7 @@
       let r;
       try {
         r = await fetch(url, { credentials: 'same-origin', ...opts, headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-          body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body });
+          body: opts.body && typeof opts.body !== 'string' && !(opts.body instanceof Blob) ? JSON.stringify(opts.body) : opts.body });
       } catch (e) { throw Object.assign(new Error('Нет связи с сервером. Проверьте интернет.'), { status: 0 }); }
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw Object.assign(new Error(data.error || 'Ошибка ' + r.status), { status: r.status, field: data.field });

@@ -56,6 +56,13 @@ const MIGRATIONS = [
   ALTER TABLE services ADD COLUMN excludes TEXT NOT NULL DEFAULT '[]';
   UPDATE services SET excludes = '["swap","balance"]' WHERE id = 'change';
   UPDATE services SET excludes = '["change"]' WHERE id = 'swap';
+  `,
+  // 4 — фото шиномонтажа, загруженные через админку (хранятся в базе — попадают в резервные копии)
+  `
+  CREATE TABLE photos (
+    id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL,
+    sort INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL
+  );
   `
 ];
 
@@ -232,6 +239,16 @@ function createStore(db) {
     tgAdmins() { return q('SELECT chat_id FROM tg_admins').all().map(r => r.chat_id); },
     addTgAdmin(id) { q('INSERT OR IGNORE INTO tg_admins(chat_id, added) VALUES(?, ?)').run(id, now()); },
     removeTgAdmin(id) { q('DELETE FROM tg_admins WHERE chat_id = ?').run(id); },
+
+    // ---------- Фото ----------
+    listPhotos() { return q('SELECT id, mime, size, sort, created FROM photos ORDER BY sort, created').all(); },
+    getPhoto(id) { return q('SELECT * FROM photos WHERE id = ?').get(id); },
+    addPhoto(p) {
+      const sort = q('SELECT COALESCE(MAX(sort), -1) + 1 n FROM photos').get().n;
+      q('INSERT INTO photos(id, mime, data, size, sort, created) VALUES(?, ?, ?, ?, ?, ?)').run(p.id, p.mime, p.data, p.data.length, sort, now());
+    },
+    deletePhoto(id) { return q('DELETE FROM photos WHERE id = ?').run(id).changes > 0; },
+    orderPhotos(ids) { ids.forEach((id, i) => q('UPDATE photos SET sort = ? WHERE id = ?').run(i, id)); },
 
     // ---------- Прочее ----------
     kvGet(key, fallback = null) { const r = q('SELECT value FROM kv WHERE key = ?').get(key); return r ? JSON.parse(r.value) : fallback; },

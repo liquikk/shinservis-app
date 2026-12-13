@@ -52,6 +52,11 @@ function generate(store, { from = -1, to = 6, sample = false, density = 0.32 } =
         if (past) {
           const r = rand();
           fields.status = r < 0.82 ? 'arrived' : r < 0.9 ? 'noshow' : 'cancelled';
+          // Часть приехавших — без записи (живая очередь), некоторые не оставили телефон
+          if (fields.status === 'arrived' && rand() < 0.15) {
+            fields.source = 'walkin';
+            if (rand() < 0.5) { fields.name = 'Без записи'; fields.phone = ''; }
+          }
           if (fields.status === 'cancelled') fields.cancelledBy = 'client';
           if (fields.status === 'arrived' && rand() < 0.55) {
             const q = rand();

@@ -86,9 +86,9 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
   const card = b =>
     `<b>${niceDate(b.date)}, ${V.minToTime(b.start)}–${V.minToTime(b.start + b.dur)}</b>\n` +
     `${esc(b.items.map(x => x.title).join(', '))} · R${b.radius} · ${rub(b.total)}`;
-  const who = b => `${esc(b.name)}, ${V.formatPhone(b.phone)}`;
+  const who = b => `${esc(b.name)}, ${b.phone ? V.formatPhone(b.phone) : 'без телефона'}`;
   const toAdmins = (text, extra) => { for (const id of store.tgAdmins()) send(id, text, extra); };
-  const SOURCE = { online: 'онлайн', telegram: 'через Telegram', phone: 'по телефону' };
+  const SOURCE = { online: 'онлайн', telegram: 'через Telegram', phone: 'по телефону', walkin: 'без записи' };
 
   const api = {
     get username() { return username; },
@@ -344,9 +344,10 @@ function createBot({ token, store, auth, apiBase = 'https://api.telegram.org', p
     // Подключение администратора: /admin пароль
     const adm = text.match(/^\/admin\s+(.+)$/);
     if (adm) {
-      if (!adminLimiter.hit('chat:' + chat).ok) return send(chat, 'Слишком много попыток. Попробуйте через 15 минут.');
+      // Сообщение с паролем убираем из переписки сразу — и с верным, и с неверным
+      if (msg.message_id) call('deleteMessage', { chat_id: chat, message_id: msg.message_id });
+      if (!adminLimiter.hit('chat:' + chat).ok || auth.locked()) return send(chat, 'Слишком много попыток. Попробуйте через 15 минут.');
       if (!auth.check(adm[1])) return send(chat, 'Неверный пароль.');
-      if (msg.message_id) call('deleteMessage', { chat_id: chat, message_id: msg.message_id }); // убираем пароль из переписки
       if (isAdmin) return send(chat, 'Этот чат уже подключён как администратор.', adminKeyboard());
       store.addTgAdmin(chat);
       call('setMyCommands', { commands: ADMIN_COMMANDS, scope: { type: 'chat', chat_id: chat } });

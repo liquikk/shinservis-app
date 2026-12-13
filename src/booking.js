@@ -217,14 +217,62 @@ function createBooking(store, input, { source = 'online', tgChatId = null, nowMs
   });
 }
 
+// ---------- Живая очередь ----------
+// Клиент приехал без записи: ищем ближайшие окна сегодня, начиная с текущего слота
+// (время округляем до шага сетки: в 14:07 при шаге 30 мин — окно 14:00, в 14:20 — 14:30).
+function walkInStarts(store, cfg, dur, nowMs = Date.now()) {
+  const now = nowLocal(cfg, nowMs);
+  const h = hoursOf(cfg, now.date);
+  if (!h) return { date: now.date, nowMin: now.min, starts: [], reason: 'Сегодня выходной по графику — запишите клиента на другой день' };
+  const step = cfg.schedule.slotStep;
+  const from = Math.max(h.open, Math.round(now.min / step) * step);
+  const starts = freeStarts(store, cfg, now.date, dur, { online: false, nowMs }).filter(m => m >= from && m + dur <= h.close);
+  const reason = starts.length ? null : now.min >= h.close ? 'Рабочий день уже закончился' : 'До конца рабочего дня свободного окна нет';
+  return { date: now.date, nowMin: now.min, starts, reason };
+}
+
+// Имя и телефон у клиента без записи — по желанию
+function optionalName(v) {
+  if (!String(v ?? '').trim()) return WALKIN_NAME;
+  const n = V.parseName(v); if (!n.ok) fail(n.error, 'name'); return n.value;
+}
+function optionalPhone(v) {
+  if (!String(v ?? '').trim()) return '';
+  const p = V.parsePhone(v); if (!p.ok) fail(p.error, 'phone'); return p.value;
+}
+const WALKIN_NAME = 'Без записи';
+
+function createWalkIn(store, input, { nowMs = Date.now() } = {}) {
+  const cfg = getConfig(store, { allServices: true });
+  const name = optionalName(input.name), phone = optionalPhone(input.phone);
+  const { items, dur, total } = buildItems(cfg, input.services, Number(input.radius));
+  return store.tx(() => {
+    const w = walkInStarts(store, cfg, dur, nowMs);
+    if (!w.starts.length) fail(w.reason, 'start', 409);
+    const start = input.start == null ? w.starts[0] : Number(input.start);
+    if (!w.starts.includes(start)) fail('Это окно уже заняли — выберите другое', 'start', 409);
+    const b = store.insertBooking({
+      id: crypto.randomUUID(), token: crypto.randomBytes(16).toString('hex'), tgCode: crypto.randomBytes(8).toString('hex'),
+      date: w.date, start, dur, items, radius: Number(input.radius), total,
+      name, phone, source: 'walkin', tgChatId: null, consentAt: null
+    });
+    // Окно уже началось — клиент на месте, сразу отмечаем «приехал»
+    return start <= w.nowMin ? store.updateBooking(b.id, { status: 'arrived' }) : b;
+  });
+}
+
 // ---------- Изменения ----------
 function updateBooking(store, id, input) {
   const b = store.getBooking(id);
   if (!b) fail('Запись не найдена', null, 404);
   if (b.status === 'cancelled') fail('Запись отменена — сначала верните её', null, 409);
   const cfg = getConfig(store, { allServices: true });
-  const name = V.parseName(input.name ?? b.name); if (!name.ok) fail(name.error, 'name');
-  const phone = V.parsePhone(input.phone ?? b.phone); if (!phone.ok) fail(phone.error, 'phone');
+  let name, phone;
+  if (b.source === 'walkin') { name = { value: optionalName(input.name ?? b.name) }; phone = { value: optionalPhone(input.phone ?? b.phone) }; }
+  else {
+    name = V.parseName(input.name ?? b.name); if (!name.ok) fail(name.error, 'name');
+    phone = V.parsePhone(input.phone ?? b.phone); if (!phone.ok) fail(phone.error, 'phone');
+  }
   const date = input.date ?? b.date; if (!V.isDate(date)) fail('Неверная дата', 'date');
   const start = Number(input.start ?? b.start);
   const radius = Number(input.radius ?? b.radius);
@@ -327,7 +375,7 @@ const clientView = b => ({ id: b.id, date: b.date, start: b.start, dur: b.dur, i
 
 const adminView = (b, store) => {
   const { token, tgCode, ...rest } = b;
-  return { ...rest, telegram: !!b.tgChatId, client: store ? store.clientStats(b.phone) : undefined };
+  return { ...rest, telegram: !!b.tgChatId, client: store && b.phone ? store.clientStats(b.phone) : undefined };
 };
 
 function safeEqual(a, b) {
@@ -338,5 +386,5 @@ function safeEqual(a, b) {
 module.exports = {
   BookingError, STATUSES, isActive, getConfig, seedIfEmpty, validateSettings, validateService,
   bookableDays, freeStarts, fits, hoursOf, nowLocal, buildItems,
-  createBooking, updateBooking, setStatus, cancelByClient, addBlock, clientView, adminView, safeEqual
+  createBooking, createWalkIn, walkInStarts, updateBooking, setStatus, cancelByClient, addBlock, clientView, adminView, safeEqual
 };

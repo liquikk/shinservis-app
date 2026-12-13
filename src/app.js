@@ -10,15 +10,34 @@ const B = require('./booking');
 const tz = require('./tz');
 const { createAuth, rateLimiter } = require('./auth');
 const { createBot, verifyInitData } = require('./telegram');
-const { HttpError, sendJson, readJson, parseCookies, serveStatic, notFound } = require('./http');
+const { HttpError, sendJson, readJson, readRaw, parseCookies, serveStatic, notFound, SECURITY_HEADERS } = require('./http');
+const crypto = require('node:crypto');
 const demo = require('./demo');
 const { buildReport, daysBetween } = require('./report');
 
 const ROOT = path.join(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
-const listPhotos = () => {
-  try { return fs.readdirSync(path.join(PUBLIC, 'img')).filter(f => /\.(jpe?g|png|webp)$/i.test(f)).sort().slice(0, 8).map(f => '/img/' + encodeURIComponent(f)); }
+const PHOTO_DIR = path.join(PUBLIC, 'img');
+const PHOTO_RE = /\.(jpe?g|jfif|png|webp)$/i;
+const MAX_PHOTOS = 8;
+const MAX_PHOTO_BYTES = 3 * 1024 * 1024;
+const listFolderPhotos = () => {
+  try { return fs.readdirSync(PHOTO_DIR).filter(f => PHOTO_RE.test(f)).sort().map(f => '/img/' + encodeURIComponent(f)); }
   catch { return []; }
+};
+// Формат картинки — по первым байтам файла, а не по имени или заголовку запроса
+function imageType(buf) {
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buf.length > 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+// Для сообщения при запуске: что показываем и какие файлы не подошли
+const photoReport = () => {
+  let files = [];
+  try { files = fs.readdirSync(PHOTO_DIR).filter(f => !f.startsWith('.') && f !== 'README.txt'); } catch {}
+  const ok = files.filter(f => PHOTO_RE.test(f)).sort();
+  return { dir: PHOTO_DIR, shown: ok.slice(0, MAX_PHOTOS), extra: ok.slice(MAX_PHOTOS), skipped: files.filter(f => !PHOTO_RE.test(f)) };
 };
 
 function createApp(opts = {}) {
@@ -49,8 +68,10 @@ function createApp(opts = {}) {
   const bookingLimit = rateLimiter(10, 10 * 60000);  // попыток записи с одного IP за 10 минут
   const cancelLimit = rateLimiter(20, 10 * 60000);
   const loginLimit = rateLimiter(5, 15 * 60000);
+  // За прокси хостинга адрес клиента — ПОСЛЕДНИЙ в X-Forwarded-For (его дописал сам прокси).
+  // Первые значения клиент может подставить сам и так обойти ограничение попыток входа.
   const ipOf = req => env.TRUST_PROXY === '1'
-    ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress
+    ? String(req.headers['x-forwarded-for'] || '').split(',').map(x => x.trim()).filter(Boolean).pop() || req.socket.remoteAddress
     : req.socket.remoteAddress;
 
   // Cookie с пометкой Secure — только если запрос пришёл по HTTPS (напрямую, через туннель или прокси хостинга).
@@ -63,13 +84,15 @@ function createApp(opts = {}) {
 
   // ---------- Маршрутизация ----------
   const routes = [];
-  const on = (method, pattern, handler, { admin = false } = {}) => {
+  const on = (method, pattern, handler, { admin = false, raw = false, bodyLimit } = {}) => {
     const keys = [];
     const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([\\w-]+)'; }) + '$');
-    routes.push({ method, re, keys, handler, admin });
+    routes.push({ method, re, keys, handler, admin, raw, bodyLimit });
   };
   const limit = (limiter, key) => { const r = limiter.hit(key); if (!r.ok) throw new HttpError(429, `Слишком много запросов, попробуйте через ${Math.ceil(r.retryAfter / 60)} мин.`); };
   const listParam = v => String(v || '').split(',').filter(Boolean).slice(0, 10);
+
+  const publicPhotos = () => store.listPhotos().map(p => '/photos/' + p.id).concat(listFolderPhotos()).slice(0, MAX_PHOTOS);
 
   // ----- Публичная часть -----
   on('GET', '/api/config', () => {
@@ -81,8 +104,8 @@ function createApp(opts = {}) {
       services: c.services.map(({ id, title, note, duration, prices, excludes }) => ({ id, title, note, duration, prices, excludes })),
       days: B.bookableDays(c),
       today: B.nowLocal(c).date,
-      // Фото из public/img — только те, что реально лежат в папке
-      photos: listPhotos(),
+      // Сначала фото, загруженные в админке, затем из папки public/img
+      photos: publicPhotos(),
       telegram: bot && bot.username ? { username: bot.username } : null,
       demo: isDemo
     };
@@ -108,8 +131,8 @@ function createApp(opts = {}) {
   // «Мои записи»: браузер хранит только id и секретный ключ каждой записи
   on('POST', '/api/my', ({ body }) => {
     const list = Array.isArray(body.list) ? body.list.slice(0, 20) : [];
-    return list.map(x => store.getBooking(String(x.id || '')))
-      .map((b, i) => b && B.safeEqual(list[i].token, b.token) ? B.clientView(b) : null);
+    return list.map(x => (x && typeof x === 'object' ? x : {}))
+      .map(x => { const b = store.getBooking(String(x.id || '').slice(0, 64)); return b && B.safeEqual(x.token, b.token) ? B.clientView(b) : null; });
   });
 
   on('DELETE', '/api/bookings/:id', ({ req, params, query }) => {
@@ -123,6 +146,7 @@ function createApp(opts = {}) {
   on('POST', '/api/admin/login', ({ req, res, body }) => {
     const ip = ipOf(req);
     limit(loginLimit, 'login:' + ip);
+    if (auth.locked()) throw new HttpError(429, 'Слишком много неудачных попыток входа. Подождите 15 минут или войдите через Telegram-бота');
     if (!auth.check(body.password)) throw new HttpError(401, 'Неверный пароль');
     loginLimit.reset('login:' + ip);
     setSession(req, res);
@@ -215,6 +239,56 @@ function createApp(opts = {}) {
     return { ok: true };
   }, { admin: true });
 
+  // ----- Живая очередь: клиент приехал без записи -----
+  on('GET', '/api/admin/walkin', ({ query }) => {
+    const c = B.getConfig(store, { allServices: true });
+    const { dur, total } = B.buildItems(c, listParam(query.get('services')), Number(query.get('radius')));
+    const w = B.walkInStarts(store, c, dur);
+    return { dur, total, date: w.date, nowMin: w.nowMin, starts: w.starts.slice(0, 6), reason: w.reason };
+  }, { admin: true });
+  on('POST', '/api/admin/walkin', ({ body }) => {
+    const b = B.createWalkIn(store, body);
+    log.info(`Клиент без записи: ${b.date} ${V.minToTime(b.start)}`);
+    return [201, B.adminView(b, store)];
+  }, { admin: true });
+
+  // ----- Фото шиномонтажа -----
+  const photoView = p => ({ id: p.id, url: '/photos/' + p.id, size: p.size, mime: p.mime });
+  on('GET', '/api/admin/photos', () => ({ photos: store.listPhotos().map(photoView), folder: listFolderPhotos(), max: MAX_PHOTOS, demo: isDemo }), { admin: true });
+  on('POST', '/api/admin/photos', ({ body }) => {
+    if (isDemo) throw new HttpError(403, 'В демо-версии фото не загружаются');
+    if (store.listPhotos().length >= MAX_PHOTOS) throw new HttpError(409, `Можно не больше ${MAX_PHOTOS} фото — удалите лишние`);
+    const mime = imageType(body);
+    if (!mime) throw new HttpError(415, 'Это не фото в формате JPG, PNG или WEBP');
+    const id = crypto.randomBytes(12).toString('hex');
+    store.addPhoto({ id, mime, data: body });
+    log.info(`Загружено фото (${Math.round(body.length / 1024)} КБ)`);
+    return [201, photoView({ id, mime, size: body.length })];
+  }, { admin: true, raw: true, bodyLimit: MAX_PHOTO_BYTES });
+  on('DELETE', '/api/admin/photos/:id', ({ params }) => {
+    if (isDemo) throw new HttpError(403, 'В демо-версии фото не удаляются');
+    if (!store.deletePhoto(params.id)) throw new HttpError(404, 'Фото не найдено');
+    return { ok: true };
+  }, { admin: true });
+  on('PUT', '/api/admin/photos/order', ({ body }) => {
+    if (isDemo) throw new HttpError(403, 'В демо-версии порядок фото не меняется');
+    const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+    const have = store.listPhotos().map(p => p.id);
+    if (ids.length !== have.length || !have.every(id => ids.includes(id))) throw new HttpError(400, 'Список фото устарел — обновите страницу');
+    store.tx(() => store.orderPhotos(ids));
+    return { ok: true };
+  }, { admin: true });
+  // Само фото: адрес уникален для каждой загрузки, поэтому браузер может хранить его долго
+  on('GET', '/photos/:id', ({ params, req, res }) => {
+    const p = store.getPhoto(params.id);
+    if (!p) throw new HttpError(404, 'Фото не найдено');
+    const data = Buffer.from(p.data);
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': p.mime, 'Content-Length': data.length, 'Cache-Control': 'public, max-age=31536000, immutable',
+      'Content-Security-Policy': "default-src 'none'; sandbox" });
+    res.end(req.method === 'HEAD' ? undefined : data);
+    return null;
+  });
+
   // ----- Отчёты -----
   on('GET', '/api/admin/report', ({ query }) => {
     const from = needDate(query.get('from')), to = needDate(query.get('to'));
@@ -293,10 +367,11 @@ function createApp(opts = {}) {
   on('GET', '/api/admin/export.csv', ({ query, res }) => {
     const from = needDate(query.get('from')), to = needDate(query.get('to'));
     const STATUS = { new: 'ожидается', arrived: 'приехал', noshow: 'не приехал', cancelled: 'отменена' };
-    const SOURCE = { online: 'сайт', telegram: 'Telegram', phone: 'по телефону' };
-    const cell = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+    const SOURCE = { online: 'сайт', telegram: 'Telegram', phone: 'по телефону', walkin: 'без записи' };
+    // Защита от «формул» в Excel: ячейку, начинающуюся с = + - @ или табуляции, превращаем в текст
+    const cell = v => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
     const rows = [['Дата', 'Время', 'Клиент', 'Телефон', 'Услуги', 'Радиус', 'Сумма', 'Статус', 'Источник', 'Оценка']]
-      .concat(store.bookingsBetween(from, to).map(b => [b.date, V.minToTime(b.start), b.name, V.formatPhone(b.phone),
+      .concat(store.bookingsBetween(from, to).map(b => [b.date, V.minToTime(b.start), b.name, b.phone ? V.formatPhone(b.phone) : '',
         b.items.map(x => x.title).join(', '), 'R' + b.radius, b.total, STATUS[b.status], SOURCE[b.source] || b.source, b.rating ?? '']));
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="zapisi_${from}_${to}.csv"` });
     res.end('﻿' + rows.map(r => r.map(cell).join(';')).join('\r\n'));
@@ -320,7 +395,7 @@ function createApp(opts = {}) {
   on('POST', '/tg/webhook', async ({ req, body }) => {
     if (!bot || !(await bot.handleWebhook(req.headers['x-telegram-bot-api-secret-token'], body))) throw new HttpError(403, 'Нет доступа');
     return { ok: true };
-  });
+  }, { bodyLimit: 256 * 1024 });
 
   on('GET', '/healthz', () => ({ ok: true, telegram: bot ? bot.online : null }));
 
@@ -328,9 +403,13 @@ function createApp(opts = {}) {
   const PAGES = { '/': '/index.html', '/admin': '/admin.html', '/privacy': '/privacy.html' };
 
   async function handler(req, res) {
-    const url = new URL(req.url, 'http://x');
-    const route = routes.find(r => r.method === req.method && r.re.test(url.pathname));
     try {
+      // HTTPS через прокси: браузер запомнит, что сайт открывается только по HTTPS
+      if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+      let url;
+      try { url = new URL(req.url, 'http://x'); } catch { throw new HttpError(400, 'Неверный адрес'); }
+      const method = req.method === 'HEAD' ? 'GET' : req.method;
+      const route = routes.find(r => r.method === method && r.re.test(url.pathname));
       if (!route) {
         if (url.pathname.startsWith('/api/')) throw new HttpError(404, 'Нет такого адреса');
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Метод не поддерживается');
@@ -339,7 +418,8 @@ function createApp(opts = {}) {
       if (route.admin && !auth.isValid(parseCookies(req).sid)) throw new HttpError(401, 'Нужно войти');
       const m = url.pathname.match(route.re);
       const params = Object.fromEntries(route.keys.map((k, i) => [k, m[i + 1]]));
-      const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {};
+      const hasBody = ['POST', 'PUT', 'PATCH'].includes(req.method);
+      const body = !hasBody ? {} : route.raw ? await readRaw(req, route.bodyLimit) : await readJson(req, route.bodyLimit);
       let out = await route.handler({ req, res, params, query: url.searchParams, body });
       if (out === null) return; // ответ уже отправлен
       const [code, data] = Array.isArray(out) && typeof out[0] === 'number' ? out : [200, out];
@@ -348,7 +428,7 @@ function createApp(opts = {}) {
       if (e instanceof B.BookingError) return sendJson(res, e.code, { error: e.message, field: e.field, ...e.extra });
       if (e instanceof HttpError) return sendJson(res, e.code, { error: e.message, ...e.extra });
       log.error('Ошибка сервера:', e);
-      sendJson(res, 500, { error: 'Ошибка сервера, попробуйте ещё раз' });
+      if (!res.headersSent) sendJson(res, 500, { error: 'Ошибка сервера, попробуйте ещё раз' }); else res.destroy();
     }
   }
 
@@ -371,6 +451,9 @@ function createApp(opts = {}) {
   }
 
   const server = http.createServer(handler);
+  // Медленные и зависшие соединения не держат сервер (защита от атак «медленными запросами»)
+  server.headersTimeout = 20000;
+  server.requestTimeout = 60000;
   return {
     server, store, bot, auth, isDemo,
     // Некоторые хостинги (alwaysdata) передают адрес для прослушивания в переменной IP
@@ -390,4 +473,4 @@ function createApp(opts = {}) {
   };
 }
 
-module.exports = { createApp };
+module.exports = { createApp, photoReport, imageType };
