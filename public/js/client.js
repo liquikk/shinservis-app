@@ -43,6 +43,28 @@
   // Если файл не открылся — убираем, чтобы не было пустой рамки
   (C.photos || []).forEach(src => { const img = new Image(); img.alt = 'Фото шиномонтажа'; img.decoding = 'async'; img.onerror = () => img.remove(); img.src = src; $('photos').appendChild(img); });
 
+  // Стрелки для горизонтальной ленты (фото, дни): видны только с мышью и только когда есть куда листать
+  function scrollArrows(el) {
+    if (!el || el.parentNode.classList.contains('gal')) return;
+    const box = document.createElement('div'); box.className = 'gal';
+    el.parentNode.insertBefore(box, el); box.appendChild(el);
+    const btn = (cls, dir, label) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'gal-b ' + cls; b.textContent = dir < 0 ? '‹' : '›'; b.setAttribute('aria-label', label);
+      b.onclick = () => el.scrollBy({ left: dir * Math.max(120, el.clientWidth * 0.8), behavior: 'smooth' });
+      box.appendChild(b);
+    };
+    btn('l', -1, 'Листать назад'); btn('r', 1, 'Листать вперёд');
+    const update = () => {
+      box.classList.toggle('can-l', el.scrollLeft > 2);
+      box.classList.toggle('can-r', el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+    };
+    el.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    el.addEventListener('load', update, true); // фото догрузились — ширина ленты выросла
+    update();
+  }
+  scrollArrows($('photos'));
+
   // ---------- Состояние ----------
   const tgName = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? [tg.initDataUnsafe.user.first_name, tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ') : '';
   const saved = U.store.get('shinomontazh-contact', {});
@@ -108,7 +130,12 @@
     else if (!state.slots.length) html += '<p class="hint">На этот день свободного времени нет — выберите другой день.</p>';
     else html += '<div class="grid times">' + state.slots.map(m => '<button class="pill' + (state.time === m ? ' sel' : '') + '" data-t="' + m + '">' + hm(m) + '</button>').join('') + '</div>' +
       '<p class="hint">Займёт около ' + state.slotsDur + ' мин. Показано только свободное время.</p>';
+    // Лента дней перерисовывается — сохраняем, докуда её пролистали
+    const old = $('view').querySelector('.days'), keep = old ? old.scrollLeft : 0;
     $('view').innerHTML = html;
+    const days = $('view').querySelector('.days');
+    days.scrollLeft = keep;
+    scrollArrows(days);
   }
 
   function stepContacts() {
