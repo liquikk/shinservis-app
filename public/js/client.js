@@ -17,7 +17,7 @@
       document.head.appendChild(s);
     });
     const w = window.Telegram && window.Telegram.WebApp;
-    if (w && w.initData) { tg = w; tg.ready(); tg.expand(); try { tg.setHeaderColor('#16181c'); tg.setBackgroundColor('#16181c'); } catch (e) {} }
+    if (w && w.initData) { tg = w; U.tgSetup(tg); }
   }
 
   // ---------- Настройки шиномонтажа с сервера ----------

@@ -233,6 +233,18 @@ function createApp(opts = {}) {
     return { phone: p.value, ...store.clientStats(p.value), last: store.bookingsByPhone(p.value).slice(0, 5).map(b => B.adminView(b)) };
   }, { admin: true });
 
+  // Изменить клиента: имя во всех записях, номер, заметка
+  on('PATCH', '/api/admin/client', ({ query, body }) => {
+    const c = B.editClient(store, query.get('phone'), body);
+    return { ...c, last: store.bookingsByPhone(c.phone).slice(0, 5).map(b => B.adminView(b)) };
+  }, { admin: true });
+  // Удалить данные клиента по его просьбе (152-ФЗ): записи остаются в отчётах, но без имени и телефона
+  on('DELETE', '/api/admin/client', ({ query }) => {
+    const r = B.deleteClient(store, query.get('phone'));
+    log.info(`Данные клиента удалены по запросу: записей ${r.removed}`);
+    return r;
+  }, { admin: true });
+
   on('POST', '/api/admin/blocks', ({ body }) => [201, B.addBlock(store, body)], { admin: true });
   on('DELETE', '/api/admin/blocks/:id', ({ params }) => {
     if (!store.deleteBlock(Number(params.id))) throw new HttpError(404, 'Блокировка не найдена');

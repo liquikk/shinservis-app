@@ -261,6 +261,36 @@ function createWalkIn(store, input, { nowMs = Date.now() } = {}) {
   });
 }
 
+// ---------- Клиенты ----------
+// Клиент = номер телефона. Изменения применяются ко всем его записям.
+const DELETED_NAME = 'Клиент удалён';
+function editClient(store, phoneIn, input) {
+  const p = V.parsePhone(phoneIn); if (!p.ok) fail(p.error, 'phone');
+  const phone = p.value;
+  if (!store.clientStats(phone).total) fail('Клиент не найден', null, 404);
+  const name = input.name == null || !String(input.name).trim() ? null : V.parseName(input.name);
+  if (name && !name.ok) fail(name.error, 'name');
+  const next = input.phone == null || !String(input.phone).trim() ? null : V.parsePhone(input.phone);
+  if (next && !next.ok) fail(next.error, 'newPhone');
+  const note = input.note == null ? null : V.cleanText(input.note, 300);
+  return store.tx(() => {
+    if (name) store.renameClient(phone, name.value);
+    if (note != null) store.setClientNote(phone, note);
+    const target = next ? next.value : phone;
+    if (target !== phone) store.changeClientPhone(phone, target);
+    return { phone: target, ...store.clientStats(target) };
+  });
+}
+function deleteClient(store, phoneIn, { nowMs = Date.now() } = {}) {
+  const p = V.parsePhone(phoneIn); if (!p.ok) fail(p.error, 'phone');
+  const today = nowLocal(getConfig(store), nowMs).date;
+  const upcoming = store.bookingsByPhone(p.value).filter(b => b.status === 'new' && b.date >= today);
+  if (upcoming.length) fail(`У клиента есть будущие записи (${upcoming.length}) — сначала отмените их`, null, 409);
+  const n = store.tx(() => store.anonymizeClient(p.value, DELETED_NAME));
+  if (!n) fail('Клиент не найден', null, 404);
+  return { removed: n };
+}
+
 // ---------- Изменения ----------
 function updateBooking(store, id, input) {
   const b = store.getBooking(id);
@@ -386,5 +416,5 @@ function safeEqual(a, b) {
 module.exports = {
   BookingError, STATUSES, isActive, getConfig, seedIfEmpty, validateSettings, validateService,
   bookableDays, freeStarts, fits, hoursOf, nowLocal, buildItems,
-  createBooking, createWalkIn, walkInStarts, updateBooking, setStatus, cancelByClient, addBlock, clientView, adminView, safeEqual
+  createBooking, createWalkIn, walkInStarts, editClient, deleteClient, updateBooking, setStatus, cancelByClient, addBlock, clientView, adminView, safeEqual
 };

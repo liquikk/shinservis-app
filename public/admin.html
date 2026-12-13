@@ -160,6 +160,10 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .ph small{display:block;color:var(--mute);font-size:12px;margin-top:2px}
 #phAddLbl.dis{opacity:.5;pointer-events:none}
 
+/* Полноэкранный режим в Telegram: сверху кнопки «Закрыть» и меню Telegram, снизу — полоска жестов */
+html.tg-full body{padding-top:calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))}
+html.tg-full body{padding-bottom:var(--tg-safe-area-inset-bottom, 0px)}
+
 /* Вход */
 .login{max-width:380px;margin:12vh auto;padding:24px;background:var(--card);border-radius:16px}
 </style>
@@ -366,6 +370,26 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
     <div class="dlg-acts">
       <button class="b" type="button" id="bCancel">Закрыть</button>
       <button class="b pri" type="submit" id="bSave">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Карточка клиента: имя во всех записях, номер, заметка, удаление данных -->
+<dialog id="cDlg">
+  <form id="cForm" method="dialog">
+    <h3>Клиент</h3>
+    <p class="mute small" id="cStats"></p>
+    <div class="row">
+      <div><label class="l" for="cName">Имя</label><input class="field" id="cName" maxlength="40" autocomplete="off"><p class="err" id="cNameErr"></p></div>
+      <div><label class="l" for="cPhone">Телефон</label><input class="field" id="cPhone" type="tel" maxlength="18" autocomplete="off"><p class="err" id="cPhoneErr"></p></div>
+    </div>
+    <p class="mute small" id="cHint" style="margin-top:0">Имя и номер поменяются во всех записях клиента. Если ввести номер, который уже есть в базе, записи объединятся.</p>
+    <label class="l" for="cNote">Заметка (видна только администраторам)</label>
+    <textarea class="field" id="cNote" maxlength="300" rows="2" placeholder="Например: секретки на дисках, просит звонить заранее" style="height:auto;padding-top:10px;resize:vertical"></textarea>
+    <p class="err" id="cErr" aria-live="polite"></p><p class="okmsg" id="cOk"></p>
+    <div class="dlg-acts" style="justify-content:space-between">
+      <button class="b ghost" type="button" id="cDel" title="По просьбе клиента: имя и телефон стираются из всех записей">Удалить данные клиента</button>
+      <span style="display:flex;gap:8px"><button class="b" type="button" id="cCancel">Закрыть</button><button class="b pri" type="submit" id="cSave">Сохранить</button></span>
     </div>
   </form>
 </dialog>

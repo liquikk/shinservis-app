@@ -87,6 +87,7 @@
       '<div><div class="who">' + esc(b.name) + tags + '</div>' +
       '<div class="what">' + esc(b.items.map(x => x.title).join(', ')) + ' · R' + b.radius + ' · ' + rub(b.total) + '</div>' +
       (b.phone ? '<a href="tel:' + esc(b.phone) + '">' + esc(Validate.formatPhone(b.phone)) + '</a>' : '<span class="mute small">телефон не указан</span>') +
+      (c.note ? '<div class="what">📝 ' + esc(c.note) + '</div>' : '') +
       (b.feedback ? '<div class="what">💬 «' + esc(b.feedback) + '»</div>' : '') + '</div>' +
       (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
   }
@@ -206,13 +207,16 @@
     let list; try { list = await api('/api/admin/search?q=' + encodeURIComponent(q)); } catch (e) { return; }
     // Клиент = номер телефона. Карточка на каждый найденный номер, со всеми именами
     const byPhone = new Map();
-    list.forEach(b => { if (!byPhone.has(b.phone)) byPhone.set(b.phone, b.client); });
+    list.forEach(b => { if (b.phone && b.client && !byPhone.has(b.phone)) byPhone.set(b.phone, b.client); });
     $('client').innerHTML = [...byPhone].slice(0, 6).map(([phone, c]) =>
-      '<div class="card" style="margin:0 0 8px"><h3>' + esc(c.names.join(' / ')) + ' · ' + esc(Validate.formatPhone(phone)) + '</h3>' +
-      '<p class="mute" style="margin:0">Записей: ' + c.total + ' · приезжал: ' + c.arrived + ' · не приехал: ' + c.noshow + ' · отменил: ' + c.cancelled + ' · оплачено услуг на ' + rub(c.spent) + '</p>' +
+      '<div class="card" style="margin:0 0 8px"><div style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between"><h3 style="margin:0">' + esc(c.names.join(' / ')) + ' · ' + esc(Validate.formatPhone(phone)) + '</h3>' +
+      '<button class="b" type="button" data-client="' + esc(phone) + '">Изменить</button></div>' +
+      '<p class="mute" style="margin:6px 0 0">Записей: ' + c.total + ' · приезжал: ' + c.arrived + ' · не приехал: ' + c.noshow + ' · отменил: ' + c.cancelled + ' · оплачено услуг на ' + rub(c.spent) + '</p>' +
+      (c.note ? '<p class="small" style="margin:6px 0 0">📝 ' + esc(c.note) + '</p>' : '') +
       (c.names.length > 1 ? '<p class="small" style="margin:6px 0 0;color:var(--err)">С этого номера записывались под разными именами — уточните у клиента при звонке.</p>' : '') + '</div>').join('');
     $('results').innerHTML = list.length ? list.map(b => recHtml(b, { withDate: true, actions: false })).join('') : '<div class="empty">Ничего не нашлось</div>';
   }
+  $('client').addEventListener('click', e => { const b = e.target.closest('[data-client]'); if (b) openClient(b.dataset.client, search); });
   $('results').addEventListener('click', e => { const r = e.target.closest('.rec'); if (!r || e.target.closest('a')) return; S.day = r.dataset.date; openTab('day'); });
 
   // ---------- Окно записи ----------
@@ -232,7 +236,8 @@
     $('bName').value = b ? b.name : ''; $('bPhone').value = b && b.phone ? Validate.formatPhone(b.phone) : '';
     ['bErr', 'bNameErr', 'bPhoneErr'].forEach(id => { $(id).textContent = ''; });
     $('bName').classList.remove('bad'); $('bPhone').classList.remove('bad');
-    $('bClient').innerHTML = b && b.client ? clientLine(b.client) : '';
+    $('bClient').innerHTML = b && b.client ? clientLine(b.client) + ' <button type="button" class="b" id="bOpenClient" style="min-height:32px;margin-left:6px">Карточка клиента</button>' : '';
+    if (b && b.client) $('bOpenClient').onclick = () => { $('bDlg').close(); openClient(b.phone, () => S.tab === 'day' ? loadDay() : null); };
     await loadTimes(b ? b.start : null);
     $('bDlg').showModal();
   }
@@ -274,7 +279,8 @@
   // Карточка клиента одной строкой: имена, визиты, неявки
   function clientLine(c) {
     return 'Клиент: ' + esc(c.names.join(' / ')) + ' — записей ' + c.total + ', приезжал ' + c.arrived + ', не приехал ' + c.noshow +
-      (c.names.length > 1 ? ' <span style="color:var(--err)">· на номере разные имена</span>' : '');
+      (c.names.length > 1 ? ' <span style="color:var(--err)">· на номере разные имена</span>' : '') +
+      (c.note ? '<br>📝 ' + esc(c.note) : '');
   }
   // Ввели номер, который уже есть в базе, — подсказываем, кто это, и предлагаем подставить имя
   $('bPhone').addEventListener('change', async () => {
@@ -537,6 +543,53 @@
   });
 
 
+
+  // ---------- Карточка клиента ----------
+  let cPhone = null, cAfter = null;
+  async function openClient(phone, after) {
+    let c; try { c = await api('/api/admin/client?phone=' + encodeURIComponent(phone)); } catch (e) { toast(e.message); return; }
+    cPhone = c.phone; cAfter = after || null;
+    $('cStats').textContent = 'Записей: ' + c.total + ' · приезжал: ' + c.arrived + ' · не приехал: ' + c.noshow + ' · оплачено услуг на ' + rub(c.spent) +
+      (c.names.length > 1 ? ' · записывался как: ' + c.names.join(', ') : '');
+    $('cName').value = c.names[0] || ''; $('cPhone').value = Validate.formatPhone(c.phone); $('cNote').value = c.note || '';
+    ['cErr', 'cOk', 'cNameErr', 'cPhoneErr'].forEach(id => { $(id).textContent = ''; });
+    $('cName').classList.remove('bad'); $('cPhone').classList.remove('bad');
+    $('cDel').dataset.confirm = ''; $('cDel').textContent = 'Удалить данные клиента';
+    $('cDlg').showModal();
+  }
+  $('cPhone').addEventListener('input', e => { const v = e.target.value; if (v.length >= (e.target.dataset.prev || '').length) e.target.value = Validate.maskPhone(v); e.target.dataset.prev = e.target.value; $('cPhoneErr').textContent = ''; e.target.classList.remove('bad'); });
+  $('cName').addEventListener('input', e => { $('cNameErr').textContent = ''; e.target.classList.remove('bad'); });
+  const closeClient = () => { $('cDlg').close(); if (cAfter) cAfter(); };
+  $('cCancel').addEventListener('click', () => $('cDlg').close());
+  $('cForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = Validate.parseName($('cName').value), phone = Validate.parsePhone($('cPhone').value);
+    $('cNameErr').textContent = name.ok ? '' : name.error; $('cName').classList.toggle('bad', !name.ok);
+    $('cPhoneErr').textContent = phone.ok ? '' : phone.error; $('cPhone').classList.toggle('bad', !phone.ok);
+    if (!name.ok || !phone.ok) return;
+    $('cSave').disabled = true;
+    try {
+      const c = await api('/api/admin/client?phone=' + encodeURIComponent(cPhone), { method: 'PATCH', body: { name: name.value, phone: phone.value, note: $('cNote').value } });
+      toast(c.phone !== cPhone ? 'Сохранено, записи перенесены на новый номер' : 'Клиент сохранён');
+      if (c.phone !== cPhone && S.tab === 'search') $('q').value = Validate.formatPhone(c.phone);
+      closeClient();
+    } catch (err) {
+      if (err.field === 'name') { $('cNameErr').textContent = err.message; $('cName').classList.add('bad'); }
+      else if (err.field === 'newPhone') { $('cPhoneErr').textContent = err.message; $('cPhone').classList.add('bad'); }
+      else $('cErr').textContent = err.message;
+    } finally { $('cSave').disabled = false; }
+  });
+  $('cDel').addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'Точно удалить имя и телефон из всех записей?'; return; }
+    try {
+      const r = await api('/api/admin/client?phone=' + encodeURIComponent(cPhone), { method: 'DELETE' });
+      toast('Данные клиента удалены из записей: ' + r.removed);
+      if (S.tab === 'search') $('q').value = '';
+      closeClient();
+    } catch (err) { $('cErr').textContent = err.message; btn.dataset.confirm = ''; btn.textContent = 'Удалить данные клиента'; }
+  });
+
   // ---------- Живая очередь: клиент без записи ----------
   let wPick = null, wNow = 0;
   const wChosen = () => [...$('wServices').querySelectorAll('input:checked')].map(i => i.value);
@@ -561,7 +614,7 @@
     catch (e) { $('wSlots').innerHTML = '<span class="mute small" style="color:var(--err)">' + esc(e.message) + '</span>'; return; }
     if (!r.starts.length) { $('wSlots').innerHTML = '<span class="mute small" style="color:var(--err)">' + esc(r.reason) + '</span>'; return; }
     wNow = r.nowMin;
-    const label = m => m <= r.nowMin ? 'Сейчас · ' + hm(m) : hm(m) + ' · ждать ' + waitText(m - r.nowMin);
+    const label = m => m <= r.nowMin ? 'Сейчас · ' + hm(m) : hm(m) + ' · начало через ' + waitText(m - r.nowMin);
     $('wSlots').innerHTML = r.starts.map(m => '<button type="button" class="chip" data-m="' + m + '">' + label(m) + '</button>').join('') +
       '<span class="mute small" style="width:100%">Займёт ' + r.dur + ' мин · ' + rub(r.total) + '</span>';
     pickWalkin(r.starts[0]);
@@ -694,7 +747,7 @@
     $('login').hidden = true; $('app').hidden = false;
     openTab(S.tab);
     if (!timer) timer = setInterval(() => {
-      if (document.hidden || $('bDlg').open || $('kDlg').open || $('wDlg').open) return;
+      if (document.hidden || $('bDlg').open || $('kDlg').open || $('wDlg').open || $('cDlg').open) return;
       if (S.tab === 'day') loadDay(); else if (S.tab === 'week') loadWeek();
     }, 20000);
   }
@@ -711,8 +764,7 @@
     });
     const tg = window.Telegram && window.Telegram.WebApp;
     if (!tg || !tg.initData) return false;
-    tg.ready(); tg.expand();
-    try { tg.setHeaderColor('#16181c'); tg.setBackgroundColor('#16181c'); } catch (e) {}
+    U.tgSetup(tg);
     $('logout').hidden = true; // выход внутри Telegram не нужен
     try { await api('/api/admin/tg-login', { method: 'POST', body: { initData: tg.initData } }); return true; }
     catch (e) { showLogin(e.message); return 'failed'; }

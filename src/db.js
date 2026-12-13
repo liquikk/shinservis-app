@@ -63,6 +63,10 @@ const MIGRATIONS = [
     id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL,
     sort INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL
   );
+  `,
+  // 5 — заметка администратора о клиенте (клиент = номер телефона)
+  `
+  CREATE TABLE clients (phone TEXT PRIMARY KEY, note TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL);
   `
 ];
 
@@ -201,7 +205,28 @@ function createStore(db) {
           SUM(CASE WHEN status = 'arrived' THEN total ELSE 0 END) spent
           FROM bookings WHERE phone = ?`).get(phone);
       return { total: r.total, arrived: r.arrived || 0, noshow: r.noshow || 0, cancelled: r.cancelled || 0,
-        spent: r.spent || 0, names: r.total ? store.namesByPhone(phone) : [] };
+        spent: r.spent || 0, names: r.total ? store.namesByPhone(phone) : [], note: store.clientNote(phone) };
+    },
+    clientNote(phone) { const r = q('SELECT note FROM clients WHERE phone = ?').get(phone); return r ? r.note : ''; },
+    setClientNote(phone, note) {
+      if (!note) return q('DELETE FROM clients WHERE phone = ?').run(phone);
+      q('INSERT INTO clients(phone, note, updated) VALUES(?, ?, ?) ON CONFLICT(phone) DO UPDATE SET note = excluded.note, updated = excluded.updated').run(phone, note, now());
+    },
+    // Имя клиента — во всех его записях сразу
+    renameClient(phone, name) { return q('UPDATE bookings SET name = ?, updated = ? WHERE phone = ?').run(name, now(), phone).changes; },
+    // Новый номер: все записи (и заметка) переезжают на него; если номер уже был в базе — клиенты объединяются
+    changeClientPhone(from, to) {
+      const n = q('UPDATE bookings SET phone = ?, updated = ? WHERE phone = ?').run(to, now(), from).changes;
+      const a = store.clientNote(from), b = store.clientNote(to);
+      store.setClientNote(to, [b, a].filter(Boolean).filter((x, i, arr) => arr.indexOf(x) === i).join(' · ').slice(0, 300));
+      store.setClientNote(from, '');
+      return n;
+    },
+    // Удаление по просьбе клиента: имя, телефон, Telegram и отзывы стираются, суммы для отчётов остаются
+    anonymizeClient(phone, name) {
+      const n = q(`UPDATE bookings SET name = ?, phone = '', tg_chat_id = NULL, feedback = NULL, review_state = NULL, updated = ? WHERE phone = ?`).run(name, now(), phone).changes;
+      store.setClientNote(phone, '');
+      return n;
     },
 
     // ---------- Блокировки времени ----------

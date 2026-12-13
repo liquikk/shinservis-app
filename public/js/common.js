@@ -27,6 +27,21 @@
       if (!r.ok) throw Object.assign(new Error(data.error || 'Ошибка ' + r.status), { status: r.status, field: data.field });
       return data;
     },
+    // Мини-приложение Telegram: разворачиваем и на телефоне открываем на весь экран (Telegram 8.0+).
+    // На компьютере полноэкранный режим растянул бы окно на весь монитор — там только разворачиваем.
+    tgSetup(tg) {
+      const at = v => { try { return tg.isVersionAtLeast(v); } catch (e) { return false; } };
+      try { tg.ready(); tg.expand(); tg.setHeaderColor('#16181c'); tg.setBackgroundColor('#16181c'); } catch (e) {}
+      try { if (at('7.10')) tg.setBottomBarColor('#16181c'); } catch (e) {}
+      // Свайп вниз при прокрутке не должен случайно закрывать приложение
+      try { if (at('7.7')) tg.disableVerticalSwipes(); } catch (e) {}
+      // В полноэкранном режиме сверху кнопки Telegram — отступаем на их высоту (класс tg-full + CSS-переменные Telegram)
+      const apply = () => document.documentElement.classList.toggle('tg-full', !!tg.isFullscreen);
+      if (/^(android|ios)$/.test(tg.platform) && at('8.0')) {
+        try { tg.onEvent('fullscreenChanged', apply); tg.requestFullscreen(); } catch (e) {}
+      }
+      apply();
+    },
     store: {
       get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
       set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
